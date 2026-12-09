@@ -22,4 +22,6 @@ Choose **Share editable copy**. The recipient can fill fields, draw, sign, and d
 
 ## Run or publish
 
+In Chrome on desktop, choose **Install** on Paperlift or use the install icon in the address bar. On Android, open Chrome's menu and choose **Add to Home screen** to install Paperlift. The app opens in its own window.
+
 Serve the repository root on localhost, open `index.html` directly, or publish it with GitHub Pages from `main` and `/(root)`. Live camera access requires a compatible browser and camera permission. All application assets are served with the site.

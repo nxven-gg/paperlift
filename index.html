@@ -7,6 +7,8 @@
   <meta name="theme-color" content="#173c32">
   <title>Paperlift — Scan studio</title>
   <link rel="icon" href="favicon.png" type="image/png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="app-192.png">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="editor.css">
   <link rel="stylesheet" href="share.css">
@@ -17,12 +19,16 @@
   <script defer src="share.js"></script>
   <script defer src="qrcode.js"></script>
   <script defer src="phone.js"></script>
+  <script defer src="install.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
   <header class="top"><div class="top-inner">
     <a class="brand" href="./" aria-label="Paperlift home"><i class="brand-mark" aria-hidden="true"></i>Paperlift</a>
-    <button class="open-project" id="open-project">Open project</button>
+    <div class="buttons">
+      <button class="open-project" id="open-project">Open project</button>
+      <button class="open-project" id="install-app" hidden>Install</button>
+    </div>
   </div></header>
   <main id="studio">
     <div class="title-row"><div><h1>Scan studio<span aria-hidden="true">.</span></h1><p class="intro">Capture a page, mark it up, and send it for signing.</p></div></div>
