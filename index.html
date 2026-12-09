@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Scan documents, straighten pages, and save a PDF in your browser.">
+  <meta name="theme-color" content="#f5f5ef">
+  <title>Paperlift — Document scanner</title>
+  <link rel="icon" href="favicon.png" type="image/png">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="scan.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="top"><div class="top-inner">
+    <a class="brand" href="./"><i class="brand-mark" aria-hidden="true"></i>Paperlift</a>
+    <span class="privacy"><i aria-hidden="true"></i> On-device processing</span>
+  </div></header>
+  <main>
+    <h1>Document scanner</h1>
+    <p class="intro">Turn document photos into straight, clean PDF pages.</p>
+    <div class="layout">
+      <section class="work panel" aria-label="Scan workspace">
+        <div class="panel-head"><h2 id="workspace-title">Workspace</h2><span id="workspace-detail">Ready to scan</span></div>
+        <div id="drop" class="drop">
+          <div id="empty" class="empty">
+            <div class="sample-art" aria-hidden="true"><canvas id="sample"></canvas><i></i><i></i><i></i><i></i></div>
+            <h3>Drop document photos here</h3>
+            <p>Or use your camera to scan a page.</p>
+            <div class="buttons"><button class="primary" id="upload">Choose images</button><button id="camera">Use camera</button></div>
+            <button class="text-button" id="demo">Try a sample</button>
+          </div>
+          <div id="editor" class="editor" hidden>
+            <div class="canvas-wrap" id="canvas-wrap"><canvas id="view" aria-label="Document preview"></canvas><div id="handles"></div></div>
+          </div>
+        </div>
+        <div id="edit-controls" class="edit-controls" hidden>
+          <div class="buttons" id="crop-controls"><button id="detect">Auto-detect edges</button><button id="full">Use full image</button><button id="apply" class="primary">Apply crop</button></div>
+          <div id="scan-controls" hidden><div class="buttons filters" aria-label="Scan filter"><button data-filter="color">Color</button><button data-filter="clean">Clean</button><button data-filter="gray">Grayscale</button><button data-filter="bw">B&amp;W</button></div><div class="buttons"><button id="recrop">Adjust crop</button><button id="rotate">Rotate 90°</button></div></div>
+        </div>
+      </section>
+      <aside class="panel pages" aria-label="PDF pages">
+        <div class="panel-head"><h2>Pages</h2><span class="count" id="count">0</span></div>
+        <div class="page-body">
+          <p id="no-pages">Add a photo to start your PDF.</p>
+          <ol id="pages"></ol>
+          <div class="buttons" id="add-controls" hidden><button id="add">Add images</button><button id="more-camera">Camera</button></div>
+        </div>
+        <div class="export"><label for="filename">PDF filename</label><div class="filename"><input id="filename" value="paperlift-scan" maxlength="100"><span>.pdf</span></div><button id="download" class="primary" disabled>Download PDF</button></div>
+      </aside>
+    </div>
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+    <input id="files" type="file" accept="image/*" multiple hidden>
+    <input id="capture" type="file" accept="image/*" capture="environment" hidden>
+    <dialog id="camera-dialog">
+      <div class="panel-head"><h2>Camera</h2><button id="close-camera">Close</button></div>
+      <video id="video" autoplay playsinline muted></video>
+      <p id="camera-status" role="status"></p>
+      <div class="buttons camera-buttons"><button id="native-camera">Device camera / files</button><button id="take" class="primary" disabled>Take photo</button></div>
+    </dialog>
+  </main>
+</body>
+</html>
