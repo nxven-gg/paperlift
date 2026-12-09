@@ -265,34 +265,8 @@ const Scan = (() => {
     return output;
   }
 
-  // The upper percentile estimates the paper color without averaging in dark lettering.
-  function paperColors(image) {
-    const {width,height,data} = image;
-    const step = Math.max(18,Math.round(Math.min(width,height)/18));
-    const cols = Math.ceil(width/step), rows = Math.ceil(height/step);
-    const map = new Float32Array(cols*rows*3), bins = new Uint32Array(64*3);
-    const skip = Math.max(1,Math.floor(step/36));
-    for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
-      bins.fill(0);
-      let count = 0;
-      const x1 = Math.floor(col*width/cols), x2 = Math.floor((col+1)*width/cols);
-      const y1 = Math.floor(row*height/rows), y2 = Math.floor((row+1)*height/rows);
-      for (let y = y1; y < y2; y += skip) for (let x = x1; x < x2; x += skip) {
-        const at = 4*(y*width+x);
-        for (let channel = 0; channel < 3; channel++) bins[channel*64+(data[at+channel]>>2)]++;
-        count++;
-      }
-      for (let channel = 0; channel < 3; channel++) {
-        let sum = 0, bin = 0;
-        do { sum += bins[channel*64+bin++]; } while (sum < count*.86 && bin < 64);
-        map[(row*cols+col)*3+channel] = clamp(bin*4-2,95,255);
-      }
-    }
-    return {map,cols,rows};
-  }
-
   function cleanupMap(source) {
-    const scale = Math.min(1, 520/Math.max(source.width,source.height));
+    const scale = Math.min(1, 760/Math.max(source.width,source.height));
     const w = Math.max(1,Math.round(source.width*scale)), h = Math.max(1,Math.round(source.height*scale));
     const ctx = pixels(canvas(w,h));
     ctx.drawImage(source,0,0,w,h);
@@ -320,8 +294,9 @@ const Scan = (() => {
       if (i>=w) visit(i-w);
       if (i+w<light.length) visit(i+w);
     }
-    // Closing fills small ink strokes in the lighting model while following wider shadows.
-    const radius=Math.max(2,Math.round(Math.min(w,h)*.009));
+    const observed = light;
+    // Closing estimates paper brightness through letters, table rules, and QR modules.
+    const radius=Math.max(2,Math.round(Math.min(w,h)*.014));
     for (const choose of [Math.max,Math.min]) {
       for (const [stride, extent] of [[1,w],[w,h]]) {
         const next=new Uint8Array(light.length);
@@ -334,7 +309,22 @@ const Scan = (() => {
         light=next;
       }
     }
-    return {w,h,outside,light};
+    return {w,h,outside,light,observed};
+  }
+
+  function shadowBoundary(model,x,y,value,local) {
+    if (local-value < 22 || value < 25) return local;
+    const {w,h,light,observed,outside} = model;
+    let best = 22, estimate = local;
+    for (let row=Math.max(0,y-2); row<=Math.min(h-1,y+2); row++) {
+      for (let col=Math.max(0,x-2); col<=Math.min(w-1,x+2); col++) {
+        const i=row*w+col;
+        if (outside[i] || light[i]-observed[i]>11) continue;
+        const score=Math.abs(observed[i]-value)+3*(Math.abs(col-x)+Math.abs(row-y));
+        if (score<best) { best=score; estimate=light[i]; }
+      }
+    }
+    return estimate;
   }
 
   function finish(source, filter, rotation) {
@@ -351,12 +341,8 @@ const Scan = (() => {
     const light = new Uint8Array(w*h);
     for (let i = 0; i < light.length; i++) light[i] = Math.round(luma(data[i*4],data[i*4+1],data[i*4+2]));
     const adaptive = filter === 'clean' || filter === 'bw';
-    const {map,cols,rows} = adaptive ? paperColors(image) : {map:null,cols:1,rows:1};
     const cleanup = adaptive ? cleanupMap(output) : null;
-    const lighting = adaptive ? Float32Array.from({length:cols*rows}, (_,i) => luma(map[i*3],map[i*3+1],map[i*3+2])) : null;
     for (let y = 0; y < h; y++) {
-      const gy = clamp((y+.5)*rows/h-.5,0,rows-1);
-      const top = Math.floor(gy)*cols, bottom = Math.min(rows-1,Math.floor(gy)+1)*cols, fy = gy%1;
       const sy = adaptive ? clamp((y+.5)*cleanup.h/h-.5,0,cleanup.h-1) : 0;
       const ly = Math.floor(sy), dy = sy-ly;
       const nw = adaptive ? ly*cleanup.w : 0, sw = adaptive ? Math.min(ly+1,cleanup.h-1)*cleanup.w : 0;
@@ -370,7 +356,6 @@ const Scan = (() => {
           data[i] = data[i+1] = data[i+2] = value+detail;
           continue;
         }
-        const gx = clamp((x+.5)*cols/w-.5,0,cols-1), left = Math.floor(gx), right = Math.min(cols-1,left+1), fx = gx%1;
         const sx=clamp((x+.5)*cleanup.w/w-.5,0,cleanup.w-1);
         const lx=Math.floor(sx), rx=Math.min(lx+1,cleanup.w-1);
         if (cleanup.outside[Math.round(sy)*cleanup.w+Math.round(sx)]) {
@@ -378,18 +363,21 @@ const Scan = (() => {
           continue;
         }
         const dx=sx-lx;
-        const local=(1-dy)*((1-dx)*cleanup.light[nw+lx]+dx*cleanup.light[nw+rx])+dy*((1-dx)*cleanup.light[sw+lx]+dx*cleanup.light[sw+rx]);
-        const tl=(top+left)*3, tr=(top+right)*3, bl=(bottom+left)*3, br=(bottom+right)*3;
-        const a=(1-fx)*(1-fy), b=fx*(1-fy), c=(1-fx)*fy, d=fx*fy;
-        const broad = a*lighting[top+left]+b*lighting[top+right]+c*lighting[bottom+left]+d*lighting[bottom+right];
-        const adjustment=clamp(local-broad,-68,20);
-        for (let channel = 0; channel < 3; channel++) {
-          const paper=a*map[tl+channel]+b*map[tr+channel]+c*map[bl+channel]+d*map[br+channel];
-          const normalized=(data[i+channel]+detail*.45)*255/Math.max(92,paper+adjustment);
-          data[i+channel] = 255-Math.max(0,232-normalized)*1.43;
-        }
+        const lightingAtPixel=(1-dy)*((1-dx)*cleanup.light[nw+lx]+dx*cleanup.light[nw+rx])+dy*((1-dx)*cleanup.light[sw+lx]+dx*cleanup.light[sw+rx]);
+        const local = shadowBoundary(cleanup,Math.round(sx),Math.round(sy),value,lightingAtPixel);
+        // Compare ink with the local paper level, even when the shadow is deep.
+        const illumination = Math.max(24,local);
         if (filter === 'bw') {
-          data[i] = data[i+1] = data[i+2] = luma(data[i],data[i+1],data[i+2]) > 222 ? 255 : 0;
+          const ink = illumination-value-detail*.18 > Math.max(13,illumination*.24);
+          data[i] = data[i+1] = data[i+2] = ink ? 0 : 255;
+          continue;
+        }
+        const normalized = (value+detail*.22)*255/illumination;
+        const whitened = 255-Math.max(0,219-normalized)*1.57;
+        // Preserve ink color while keeping near-white paper neutral under colored shadows.
+        const colorStrength = clamp((255-whitened)/45,0,1);
+        for (let channel = 0; channel < 3; channel++) {
+          data[i+channel] = whitened+(data[i+channel]-value)*colorStrength;
         }
       }
     }
