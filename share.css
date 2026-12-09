@@ -1,0 +1,11 @@
+.share-dialog { width: min(520px, calc(100% - 24px)); max-height: 90dvh; overflow: auto; }
+.share-body { display: grid; gap: 16px; padding: 18px; }
+.share-body section, .share-result { display: grid; gap: 10px; }
+.share-body section { padding-block-start: 14px; border-top: 1px solid var(--line, #dce2d8); }
+.share-body section > button { justify-self: start; }
+.share-body h3 { font-size: 1rem; margin: 0; }
+.share-body p { font-size: .92rem; line-height: 1.45; margin: 0; color: var(--muted, #56645c); }
+.share-body .share-status { min-height: 1.4em; }
+.share-result label { font-size: .875rem; font-weight: 650; }
+.share-result input { box-sizing: border-box; width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--line, #cbd6cd); border-radius: 8px; }
+.share-result[hidden] { display: none; }

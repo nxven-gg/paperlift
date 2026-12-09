@@ -1,11 +1,23 @@
 # Paperlift
 
-Paperlift is a browser-based document scanner. Open `index.html` and select **Try a sample** to test the full flow, or add your own images. Camera access works on HTTPS or localhost when the browser grants permission. You can also import photos from your device.
+[Open Scan studio](https://nxven-gg.github.io/paperlift/)
 
-Drag the four corners to adjust the crop, then choose an image filter and rotate the page if needed. Reorder pages in the sidebar and download them as one PDF. Scans are held in the open tab, so download them before closing or refreshing it.
+Capture a document with the rear camera or add photos. Paperlift looks for the paper outline, corrects perspective, and follows bowed edges. Choose **Adjust edges** to move the four corners and four edge handles by hand. **Inspect detail** shows the scan at source-pixel scale on high-density displays.
 
-## Publish on GitHub Pages
+## Capture and export
 
-Push these files to a GitHub repository. In **Settings → Pages**, choose **Deploy from a branch**, select the branch you pushed to and **/(root)**, then save. GitHub displays the public URL once deployment finishes.
+Paperlift requests a high-resolution still where the camera supports it and falls back to the negotiated video frame. The focus guide samples detail in the live preview. You can also open the device camera or import its original photo. Processing retains up to 14 megapixels and a 4,608-pixel long edge per page. Clean, grayscale, and black-and-white modes help with different originals.
 
-The app has no build step, runtime dependencies, or server-side document processing.
+Choose **Edit & sign** to add text, interactive form fields, drawings, or a handwritten signature. Place marks on the page, select them to edit or move them, and use **Undo edit** to reverse a change. Reorder pages and choose **Download PDF**. PDF readers with form support can fill the exported fields. Browser tabs hold scans in memory. Save an editable file to keep working after you close the tab.
+
+## Share a copy
+
+Choose **Share editable copy**. The recipient can fill fields, draw, sign, and download their copy or share a new revision.
+
+- **Short link** encrypts the project in the browser and sends the ciphertext to ntfy.sh when you choose the upload action. The link contains the decryption key. Anyone who receives it can open the copy until the displayed expiry. The temporary service has size and availability limits. When needed, Paperlift offers a smaller sharing copy.
+- **Embedded link** carries a smaller project in the URL fragment. Send the complete link to the recipient.
+- **Save editable file** keeps the full-resolution corrected pages and their editable marks together in a `.paperlift` file. Open it with **Open project**.
+
+## Run or publish
+
+Serve the repository root on localhost, open `index.html` directly, or publish it with GitHub Pages from `main` and `/(root)`. Live camera access requires a compatible browser and camera permission. All application assets are served with the site.

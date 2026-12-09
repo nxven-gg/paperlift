@@ -1,0 +1,46 @@
+.pe-toolbar {
+  color: var(--ink,#192d27);
+  padding: 16px 18px;
+  border-top: 1px solid var(--line,#d7e0d8);
+  background: #fcfdf9;
+}
+.pe-heading, .pe-tools, .pe-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.pe-heading { justify-content: space-between; margin-bottom: 10px; }
+.pe-heading h3, .pe-dialog-inner h3 { margin: 0; font-size: 1rem; }
+.pe-toolbar button { min-height: 40px; }
+.pe-tools button { min-width: 62px; }
+.pe-tools button[aria-pressed="true"] { background: #174d3e; border-color: #174d3e; color: white; }
+#pe-hint { margin: 10px 0 0; color: #496156; font-size: .875rem; }
+#pe-items { margin-top: 10px; width: 100%; }
+.pe-toolbar input:not([type="range"]), .pe-toolbar select {
+  min-width: 0; border: 1px solid #b8c9bf; background: white; color: #1b3026;
+  border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 1rem;
+}
+#pe-inspector {
+  display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 11px;
+  padding-top: 12px; border-top: 1px solid var(--line,#d7e0d8);
+}
+#pe-inspector label { display: grid; flex: 1 1 125px; gap: 4px; font-size: .875rem; font-weight: 600; }
+#pe-inspector #pe-size-label, #pe-inspector #pe-width-label { flex: 0 1 105px; }
+#pe-size, #pe-width { width: 100%; min-height: 38px; margin: 0; accent-color: #23684f; }
+#pe-remove { color: #823a2c; }
+#pe-signature-dialog { width: min(520px,calc(100% - 24px)); }
+.pe-dialog-inner { padding: 18px; }
+#pe-pad {
+  display: block; width: 100%; height: auto; margin: 14px 0; border: 1px solid #a5b9aa;
+  border-radius: 9px; background: linear-gradient(to bottom,#fff 72%,#d5e2dc 72%,#d5e2dc 73%,#fff 73%);
+  touch-action: none; cursor: crosshair;
+}
+.pe-dialog-actions { justify-content: flex-end; }
+#pe-clear-pad { margin-right: auto; }
+canvas[data-pe-mode="ink"],canvas[data-pe-mode="signature"],canvas[data-pe-mode="field"],canvas[data-pe-mode="text"] { cursor: crosshair; touch-action: none; }
+@media (max-width: 560px) {
+  .pe-toolbar { padding: 13px 12px; }
+  .pe-tools { gap: 5px; }
+  .pe-tools button { min-width: 0; flex: 1 1 auto; padding-inline: 8px; }
+}

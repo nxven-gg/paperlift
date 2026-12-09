@@ -15,65 +15,188 @@ const Scan = (() => {
     return area / 2 >= minimum;
   }
 
-  function detect(source) {
-    const scale = 260 / Math.max(source.width, source.height);
-    const w = Math.max(1, Math.round(source.width * scale)), h = Math.max(1, Math.round(source.height * scale));
-    const context = pixels(canvas(w, h));
-    context.drawImage(source, 0, 0, w, h);
-    const rgba = context.getImageData(0, 0, w, h).data;
-    const gray = new Uint8Array(w * h), histogram = new Uint32Array(256);
-    let sum = 0;
-    for (let i = 0; i < gray.length; i++) {
-      const at = i * 4;
-      const value = Math.round(luma(rgba[at], rgba[at + 1], rgba[at + 2]));
-      gray[i] = value;
-      histogram[value]++;
-      sum += value;
+  // Geometry runs on a reduced copy. Resampling and enhancement use the capture itself.
+  const previews = new WeakMap();
+  function preview(source) {
+    if (previews.has(source)) return previews.get(source);
+    const scale = Math.min(1, 480 / Math.max(source.width, source.height));
+    const width = Math.max(1, Math.round(source.width * scale));
+    const height = Math.max(1, Math.round(source.height * scale));
+    const ctx = pixels(canvas(width, height));
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, 0, 0, width, height);
+    const rgba = ctx.getImageData(0, 0, width, height).data;
+    const neutral = new Uint8Array(width * height), light = new Uint8Array(neutral.length);
+    for (let i = 0; i < neutral.length; i++) {
+      const r = rgba[4*i], g = rgba[4*i+1], b = rgba[4*i+2];
+      const chroma = Math.max(r,g,b) - Math.min(r,g,b);
+      light[i] = Math.round(luma(r,g,b));
+      neutral[i] = Math.max(0, light[i] - .78 * chroma);
     }
+    const result = {width,height,neutral,light};
+    previews.set(source,result);
+    return result;
+  }
+
+  function splitThreshold(values) {
+    const bins = new Uint32Array(256);
+    let total = 0;
+    for (const value of values) { bins[value]++; total += value; }
     let count = 0, partial = 0, best = 0, threshold = 128;
     for (let value = 0; value < 255; value++) {
-      count += histogram[value];
-      partial += value * histogram[value];
-      const other = gray.length - count;
-      if (!count || !other) continue;
-      const delta = partial / count - (sum - partial) / other;
-      const score = count * other * delta * delta;
+      count += bins[value];
+      partial += value * bins[value];
+      if (!count || count === values.length) continue;
+      const other = values.length - count;
+      const diff = partial/count - (total-partial)/other;
+      const score = diff*diff*count*other;
       if (score > best) { best = score; threshold = value; }
     }
-    const seen = new Uint8Array(gray.length), queue = new Int32Array(gray.length);
-    let winner = null, largest = 0;
-    for (let start = 0; start < gray.length; start++) {
-      if (seen[start] || gray[start] <= threshold) continue;
-      let head = 0, tail = 1, border = 0;
-      queue[0] = start;
-      seen[start] = 1;
-      const extrema = [-Infinity, -Infinity, -Infinity, -Infinity], corners = [];
-      const visit = (index) => {
-        if (seen[index] || gray[index] <= threshold) return;
-        seen[index] = 1;
-        queue[tail++] = index;
-      };
-      while (head < tail) {
-        const at = queue[head++], x = at % w, y = Math.floor(at / w);
-        if (x === 0 || x === w - 1 || y === 0 || y === h - 1) border++;
-        if (x > 0) visit(at - 1);
-        if (x < w - 1) visit(at + 1);
-        if (y > 0) visit(at - w);
-        if (y < h - 1) visit(at + w);
-        const scores = [-x - y, x - y, x + y, y - x];
-        for (let i = 0; i < 4; i++) {
-          if (scores[i] > extrema[i]) {
-            extrema[i] = scores[i];
-            corners[i] = [(x + .5) / w, (y + .5) / h];
+    return threshold;
+  }
+
+  const cross = (a,b,c) => (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0]);
+  function boundingQuad(queue, length, width, height) {
+    const left = new Int32Array(height).fill(width), right = new Int32Array(height).fill(-1);
+    for (let i = 0; i < length; i++) {
+      const at = queue[i], x = at % width, y = Math.floor(at/width);
+      left[y] = Math.min(left[y],x);
+      right[y] = Math.max(right[y],x);
+    }
+    const rim = [];
+    for (let y = 0; y < height; y++) if (right[y] >= 0) {
+      rim.push([left[y],y]);
+      if (right[y] !== left[y]) rim.push([right[y],y]);
+    }
+    rim.sort((a,b) => a[0]-b[0] || a[1]-b[1]);
+    function hullHalf(points) {
+      const half = [];
+      for (const point of points) {
+        while (half.length > 1 && cross(half.at(-2),half.at(-1),point) <= 0) half.pop();
+        half.push(point);
+      }
+      half.pop();
+      return half;
+    }
+    const hull = hullHalf(rim).concat(hullHalf(rim.reverse()));
+    // Remove the least significant turn until the four dominant corners remain.
+    while (hull.length > 4) {
+      let smallest = Infinity, weakest = 0;
+      for (let i = 0; i < hull.length; i++) {
+        const area = cross(hull[(i+hull.length-1)%hull.length],hull[i],hull[(i+1)%hull.length]);
+        if (area < smallest) { smallest = area; weakest = i; }
+      }
+      hull.splice(weakest,1);
+    }
+    if (hull.length !== 4) return null;
+    const start = hull.reduce((best,p,i) => p[0]+p[1] < hull[best][0]+hull[best][1] ? i : best,0);
+    const normalize = (value,size) => value === 0 ? 0 : value === size-1 ? 1 : (value+.5)/size;
+    return hull.slice(start).concat(hull.slice(0,start)).map(([x,y]) => [normalize(x,width),normalize(y,height)]);
+  }
+
+  function projectedPoint(matrix,u,v) {
+    const [a,b,c,d,e,f,g,k] = matrix, z = 1 + g*u + k*v;
+    return [(a*u+b*v+c)/z,(d*u+e*v+f)/z];
+  }
+
+  const edgeUV = [[0,0,1,0],[1,0,0,1],[1,1,-1,0],[0,1,0,-1]];
+  function edgeMidpoints(points) {
+    const matrix = projection(points);
+    return edgeUV.map(([x,y,dx,dy]) => projectedPoint(matrix,x+dx*.5,y+dy*.5));
+  }
+
+  function traceEdges(frame, points, polarity = 1) {
+    const {width,height,neutral,light} = frame;
+    const matrix = projection(points), midpoints = edgeMidpoints(points), strengths = [];
+    for (let side = 0; side < 4; side++) {
+      const next = points[(side+1)%4], point = points[side];
+      const dx = (next[0]-point[0])*width, dy = (next[1]-point[1])*height;
+      const length = Math.hypot(dx,dy), nx = -dy/length, ny = dx/length;
+      const [x,y,du,dv] = edgeUV[side], samples = [];
+      for (let j = 2; j <= 18; j++) {
+        const t = j/20, pos = projectedPoint(matrix,x+du*t,y+dv*t);
+        samples.push([pos[0]*width-.5,pos[1]*height-.5,4*t*(1-t)]);
+      }
+      const range = Math.floor(Math.min(length*.23,Math.min(width,height)*.17));
+      let best = 0, bend = 0;
+      for (let shift = -range; shift <= range; shift++) {
+        const response = [];
+        for (const [px,py,weight] of samples) {
+          const sx = px + nx*weight*shift, sy = py + ny*weight*shift;
+          const xOut = Math.round(sx-2.5*nx), yOut = Math.round(sy-2.5*ny);
+          const xIn = Math.round(sx+2.5*nx), yIn = Math.round(sy+2.5*ny);
+          if (Math.min(xOut,xIn) < 0 || Math.max(xOut,xIn) >= width || Math.min(yOut,yIn) < 0 || Math.max(yOut,yIn) >= height) continue;
+          const outer = yOut*width+xOut, inner = yIn*width+xIn;
+          response.push(Math.max(polarity*(neutral[inner]-neutral[outer]),.85*polarity*(light[inner]-light[outer])));
+        }
+        if (response.length < samples.length*.65) continue;
+        response.sort((a,b) => a-b);
+        const score = .48*response[Math.floor(response.length*.25)] + .52*response[Math.floor(response.length*.55)] - .33*Math.abs(shift);
+        if (score > best) { best = score; bend = shift; }
+      }
+      strengths.push(Math.max(0,best));
+      if (best < 12 || Math.abs(bend) < 2.5) continue;
+      // Shift slightly toward the paper at the fitted edge to avoid a colored fringe.
+      midpoints[side][0] = clamp(midpoints[side][0]+(bend+1)*nx/width,0,1);
+      midpoints[side][1] = clamp(midpoints[side][1]+(bend+1)*ny/height,0,1);
+    }
+    return {midpoints,strengths};
+  }
+
+  function trace(source,points) {
+    const frame = preview(source);
+    return traceEdges(frame,points,frame.polarity).midpoints;
+  }
+
+  function detect(source) {
+    const frame = preview(source), {width,height} = frame;
+    let winner = null, best = 0;
+    const candidates = new Set();
+    for (const channel of ['neutral','light','inverted']) {
+      if (channel === 'inverted' && winner) break;
+      const polarity = channel === 'inverted' ? -1 : 1;
+      const values = polarity === 1 ? frame[channel] : Uint8Array.from(frame.light, light => 255-light);
+      const split = splitThreshold(values);
+      for (const threshold of new Set([split,Math.max(4,split-30),Math.min(245,split+18)])) {
+        const seen = new Uint8Array(values.length), queue = new Int32Array(values.length);
+        for (let start = 0; start < values.length; start++) {
+          if (seen[start] || values[start] <= threshold) continue;
+          let head = 0, tail = 1;
+          queue[0] = start; seen[start] = 1;
+          const visit = index => {
+            if (seen[index] || values[index] <= threshold) return;
+            seen[index] = 1;
+            queue[tail++] = index;
+          };
+          while (head < tail) {
+            const at = queue[head++], x = at % width;
+            if (x) visit(at-1);
+            if (x+1 < width) visit(at+1);
+            if (at >= width) visit(at-width);
+            if (at+width < values.length) visit(at+width);
           }
+          if (tail < values.length*.065) continue;
+          const points = boundingQuad(queue,tail,width,height);
+          if (!points || !valid(points,.08)) continue;
+          const key = polarity + ':' + points.flat().map(n => Math.round(n*180)).join(',');
+          if (candidates.has(key)) continue;
+          candidates.add(key);
+          const area = (cross(points[0],points[1],points[2])+cross(points[0],points[2],points[3]))*.5;
+          if (tail/(values.length*area) < .44) continue;
+          // A darker sheet against a bright desk needs strong evidence across its outline.
+          if (polarity < 0 && (area < .18 || frame.light[queue[tail>>1]] < 105)) continue;
+          const {strengths} = traceEdges(frame,points,polarity);
+          const edges = strengths.filter(n => n > 9);
+          if (edges.length < (polarity < 0 ? 4 : 2)) continue;
+          const support = strengths.reduce((total,value) => total+Math.min(120,value),0)/4;
+          const score = (support+14) * Math.sqrt(area);
+          if (score > best) { best = score; winner = points; frame.polarity = polarity; }
         }
       }
-      if (tail <= largest || tail < gray.length * .09 || border > (w + h) * .32 || !valid(corners, .08)) continue;
-      largest = tail;
-      winner = corners;
     }
     return winner;
   }
+
 
   function projection(points) {
     const [[x0,y0],[x1,y1],[x2,y2],[x3,y3]] = points;
@@ -84,136 +207,134 @@ const Scan = (() => {
     return [x1 - x0 + g * x1, x3 - x0 + h * x3, x0, y1 - y0 + g * y1, y3 - y0 + h * y3, y0, g, h];
   }
 
-  function straighten(source, points) {
-    const distance = ([x,y], [a,b]) => Math.hypot((x-a) * source.width, (y-b) * source.height);
-    const w = Math.max(distance(points[0], points[1]), distance(points[3], points[2]));
-    const h = Math.max(distance(points[0], points[3]), distance(points[1], points[2]));
-    const scale = Math.min(1, 2000 / Math.max(w, h));
-    const output = canvas(Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)));
-    const ctx = pixels(output), image = ctx.createImageData(output.width, output.height);
-    const input = pixels(source).getImageData(0, 0, source.width, source.height).data;
+  function straighten(source, points, midpoints) {
+    const distance = ([x,y],[a,b]) => Math.hypot((x-a)*source.width,(y-b)*source.height);
+    let w = Math.max(distance(points[0],points[1]),distance(points[3],points[2]));
+    let h = Math.max(distance(points[0],points[3]),distance(points[1],points[2]));
     const [a,b,c,d,e,f,g,k] = projection(points);
+    // Perpendicular page axes in camera coordinates constrain the physical page ratio.
+    // Only use the inferred focal length when the perspective provides a plausible value.
+    const ax = (a-.5*g)*source.width, ay = (d-.5*g)*source.height;
+    const bx = (b-.5*k)*source.width, by = (e-.5*k)*source.height;
+    const extent = Math.max(source.width,source.height), focalSquared = -(ax*bx+ay*by)/(g*k);
+    if (focalSquared > (.35*extent)**2 && focalSquared < (3*extent)**2 && Math.abs(g*k) > .001) {
+      const aspect = Math.sqrt((ax*ax+ay*ay+focalSquared*g*g)/(bx*bx+by*by+focalSquared*k*k));
+      if (aspect > w/h) w = Math.min(w*1.65,h*aspect);
+      else h = Math.min(h*1.65,w/aspect);
+    }
+    const scale = Math.min(1,4608/Math.max(w,h),Math.sqrt(14e6/(w*h)));
+    const width = Math.max(1,Math.round(w*scale)), height = Math.max(1,Math.round(h*scale));
+    const neutral = edgeMidpoints(points);
+    const bends = neutral.map(([x,y],i) => [(midpoints?.[i]?.[0] ?? x)-x,(midpoints?.[i]?.[1] ?? y)-y]);
+    const curved = bends.some(([x,y]) => Math.abs(x)+Math.abs(y) > 1e-6);
+    const full = !curved && points.every(([x,y],i) => x === [0,1,1,0][i] && y === [0,0,1,1][i]);
+    if (full && width === source.width && height === source.height) return source;
+    const output = canvas(width,height), ctx = pixels(output);
+    if (full) {
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(source,0,0,output.width,output.height);
+      return output;
+    }
+    const image = ctx.createImageData(output.width,output.height);
+    const input = pixels(source).getImageData(0,0,source.width,source.height).data;
     for (let y = 0, at = 0; y < output.height; y++) {
-      const v = (y + .5) / output.height;
-      for (let x = 0; x < output.width; x++, at += 4) {
-        const u = (x + .5) / output.width, z = 1 + g * u + k * v;
-        const sx = clamp((a*u + b*v + c) / z * source.width - .5, 0, source.width - 1);
-        const sy = clamp((d*u + e*v + f) / z * source.height - .5, 0, source.height - 1);
-        const ix = Math.floor(sx), iy = Math.floor(sy), fx = sx - ix, fy = sy - iy;
-        const tl = (iy * source.width + ix) * 4;
-        const tr = ix + 1 < source.width ? tl + 4 : tl;
-        const bl = iy + 1 < source.height ? tl + source.width * 4 : tl;
-        const br = bl + tr - tl;
+      const v = (y+.5)/output.height;
+      const bendV = 4*v*(1-v);
+      const horizontalX = (1-v)*bends[0][0]+v*bends[2][0];
+      const horizontalY = (1-v)*bends[0][1]+v*bends[2][1];
+      for (let x = 0; x < output.width; x++,at += 4) {
+        const u = (x+.5)/output.width, z = 1+g*u+k*v;
+        let px = (a*u+b*v+c)/z, py = (d*u+e*v+f)/z;
+        if (curved) {
+          const bendU = 4*u*(1-u);
+          px += bendU*horizontalX + bendV*((1-u)*bends[3][0]+u*bends[1][0]);
+          py += bendU*horizontalY + bendV*((1-u)*bends[3][1]+u*bends[1][1]);
+        }
+        const sx = clamp(px*source.width-.5,0,source.width-1);
+        const sy = clamp(py*source.height-.5,0,source.height-1);
+        const ix = Math.floor(sx), iy = Math.floor(sy), fx = sx-ix, fy = sy-iy;
+        const tl = (iy*source.width+ix)*4;
+        const tr = ix+1 < source.width ? tl+4 : tl;
+        const bl = iy+1 < source.height ? tl+source.width*4 : tl;
+        const br = bl+tr-tl;
         for (let i = 0; i < 3; i++) image.data[at+i] = (input[tl+i]*(1-fx)+input[tr+i]*fx)*(1-fy)+(input[bl+i]*(1-fx)+input[br+i]*fx)*fy;
         image.data[at+3] = 255;
       }
     }
-    ctx.putImageData(image, 0, 0);
+    ctx.putImageData(image,0,0);
     return output;
+  }
+
+  // The upper percentile estimates the paper color without averaging in dark lettering.
+  function paperColors(image) {
+    const {width,height,data} = image;
+    const step = Math.max(18,Math.round(Math.min(width,height)/18));
+    const cols = Math.ceil(width/step), rows = Math.ceil(height/step);
+    const map = new Float32Array(cols*rows*3), bins = new Uint32Array(64*3);
+    const skip = Math.max(1,Math.floor(step/36));
+    for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
+      bins.fill(0);
+      let count = 0;
+      const x1 = Math.floor(col*width/cols), x2 = Math.floor((col+1)*width/cols);
+      const y1 = Math.floor(row*height/rows), y2 = Math.floor((row+1)*height/rows);
+      for (let y = y1; y < y2; y += skip) for (let x = x1; x < x2; x += skip) {
+        const at = 4*(y*width+x);
+        for (let channel = 0; channel < 3; channel++) bins[channel*64+(data[at+channel]>>2)]++;
+        count++;
+      }
+      for (let channel = 0; channel < 3; channel++) {
+        let sum = 0, bin = 0;
+        do { sum += bins[channel*64+bin++]; } while (sum < count*.86 && bin < 64);
+        map[(row*cols+col)*3+channel] = clamp(bin*4-2,95,255);
+      }
+    }
+    return {map,cols,rows};
   }
 
   function finish(source, filter, rotation) {
+    if (filter === 'color' && rotation % 360 === 0) return source;
     const sideways = rotation % 180 !== 0;
     const output = canvas(sideways ? source.height : source.width, sideways ? source.width : source.height);
     const ctx = pixels(output);
-    ctx.translate(output.width / 2, output.height / 2);
-    ctx.rotate(rotation * Math.PI / 180);
-    ctx.drawImage(source, -source.width / 2, -source.height / 2);
+    ctx.translate(output.width/2,output.height/2);
+    ctx.rotate(rotation*Math.PI/180);
+    ctx.drawImage(source,-source.width/2,-source.height/2);
     if (filter === 'color') return output;
     const {width:w,height:h} = output;
-    const image = ctx.getImageData(0, 0, w, h), data = image.data;
+    const image = ctx.getImageData(0,0,w,h), data = image.data;
+    const light = new Uint8Array(w*h);
+    for (let i = 0; i < light.length; i++) light[i] = Math.round(luma(data[i*4],data[i*4+1],data[i*4+2]));
     const adaptive = filter === 'clean' || filter === 'bw';
-    const stride = w + 1, radius = Math.max(4, Math.round(Math.min(w,h) / 24));
-    const sums = adaptive ? new Uint32Array(stride * (h + 1)) : null;
-    if (adaptive) {
-      for (let y = 1, i = 0; y <= h; y++) {
-        let row = 0;
-        for (let x = 1; x <= w; x++, i += 4) {
-          row += Math.round(luma(data[i],data[i+1],data[i+2]));
-          sums[y*stride+x] = sums[(y-1)*stride+x] + row;
+    const {map,cols,rows} = adaptive ? paperColors(image) : {map:null,cols:1,rows:1};
+    for (let y = 0; y < h; y++) {
+      const gy = clamp((y+.5)*rows/h-.5,0,rows-1);
+      const top = Math.floor(gy)*cols, bottom = Math.min(rows-1,Math.floor(gy)+1)*cols, fy = gy%1;
+      for (let x = 0; x < w; x++) {
+        const at = y*w+x, i = at*4, value = light[at];
+        let detail = 0;
+        if (x && y && x+1 < w && y+1 < h) {
+          detail = clamp((value-(light[at-1]+light[at+1]+light[at-w]+light[at+w])*.25)*.8,-18,18);
         }
-      }
-    }
-    for (let y = 0, i = 0; y < h; y++) {
-      const top = Math.max(0,y-radius), bottom = Math.min(h,y+radius+1);
-      for (let x = 0; x < w; x++, i += 4) {
-        const light = luma(data[i],data[i+1],data[i+2]);
-        if (!adaptive) { data[i] = data[i+1] = data[i+2] = light; continue; }
-        const left = Math.max(0,x-radius), right = Math.min(w,x+radius+1);
-        const average = (sums[bottom*stride+right]-sums[top*stride+right]-sums[bottom*stride+left]+sums[top*stride+left])/((bottom-top)*(right-left));
+        if (!adaptive) {
+          data[i] = data[i+1] = data[i+2] = value+detail;
+          continue;
+        }
+        const gx = clamp((x+.5)*cols/w-.5,0,cols-1), left = Math.floor(gx), right = Math.min(cols-1,left+1), fx = gx%1;
+        for (let channel = 0; channel < 3; channel++) {
+          const upper = (1-fx)*map[(top+left)*3+channel]+fx*map[(top+right)*3+channel];
+          const lower = (1-fx)*map[(bottom+left)*3+channel]+fx*map[(bottom+right)*3+channel];
+          const paper = upper+(lower-upper)*fy;
+          data[i+channel] = ((data[i+channel]+detail)*250/paper-244)*1.18+250;
+        }
         if (filter === 'bw') {
-          data[i] = data[i+1] = data[i+2] = light < Math.max(55, average - 17) ? 0 : 255;
-        } else {
-          const gain = 247 / Math.max(130, average);
-          for (let channel = 0; channel < 3; channel++) data[i+channel] = (data[i+channel] * gain - 247) * 1.16 + 247;
+          data[i] = data[i+1] = data[i+2] = luma(data[i],data[i+1],data[i+2]) > 222 ? 255 : 0;
         }
       }
     }
-    ctx.putImageData(image, 0, 0);
+    ctx.putImageData(image,0,0);
     return output;
   }
 
-  async function pdf(surfaces) {
-    const encoder = new TextEncoder(), chunks = [], offsets = [0];
-    let length = 0;
-    function push(value) {
-      const bytes = typeof value === 'string' ? encoder.encode(value) : value;
-      chunks.push(bytes);
-      length += bytes.length;
-    }
-    function object(id, body, stream) {
-      offsets[id] = length;
-      push(`${id} 0 obj\n${body}`);
-      if (stream) { push('\nstream\n'); push(stream); push('\nendstream'); }
-      push('\nendobj\n');
-    }
-    push('%PDF-1.4\n');
-    object(1, '<< /Type /Catalog /Pages 2 0 R >>');
-    object(2, `<< /Type /Pages /Count ${surfaces.length} /Kids [${surfaces.map((_,i) => `${3 + i*3} 0 R`).join(' ')}] >>`);
-    for (let i = 0; i < surfaces.length; i++) {
-      const surface = surfaces[i], id = 3 + i*3;
-      const blob = await new Promise(resolve => surface.toBlob(resolve, 'image/jpeg', .9));
-      if (!blob) throw new Error('Could not encode this page.');
-      const jpeg = new Uint8Array(await blob.arrayBuffer());
-      const ratio = 842 / Math.max(surface.width,surface.height);
-      const w = (surface.width*ratio).toFixed(2), h = (surface.height*ratio).toFixed(2);
-      const drawing = `q\n${w} 0 0 ${h} 0 0 cm\n/Paper Do\nQ`;
-      object(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /Paper ${id+1} 0 R >> >> /Contents ${id+2} 0 R >>`);
-      object(id+1, `<< /Type /XObject /Subtype /Image /Width ${surface.width} /Height ${surface.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>`, jpeg);
-      object(id+2, `<< /Length ${drawing.length} >>`, encoder.encode(drawing));
-    }
-    const xref = length;
-    push(`xref\n0 ${offsets.length}\n0000000000 65535 f \n`);
-    for (const offset of offsets.slice(1)) push(`${String(offset).padStart(10,'0')} 00000 n \n`);
-    push(`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
-    return new Blob(chunks, {type:'application/pdf'});
-  }
 
-  function sample() {
-    const surface = canvas(800, 710), ctx = pixels(surface);
-    const desk = ctx.createLinearGradient(0,0,800,710);
-    desk.addColorStop(0,'#426656'); desk.addColorStop(1,'#172e29');
-    ctx.fillStyle = desk; ctx.fillRect(0,0,800,710);
-    for (let y = 0; y < 710; y += 12) {
-      ctx.fillStyle = y % 24 ? '#0e241911' : '#9cac8710'; ctx.fillRect(0,y,800,3);
-    }
-    ctx.save(); ctx.setTransform(.96,-.12,.20,1,105,103);
-    ctx.fillStyle = '#0006'; ctx.shadowBlur = 24; ctx.shadowOffsetY = 17; ctx.fillRect(4,9,480,510);
-    ctx.shadowBlur = ctx.shadowOffsetY = 0;
-    const paper = ctx.createLinearGradient(0,0,480,510);
-    paper.addColorStop(0,'#fdf8e7'); paper.addColorStop(.68,'#e6dcc1'); paper.addColorStop(1,'#c0b696');
-    ctx.fillStyle = paper; ctx.fillRect(0,0,480,510);
-    ctx.fillStyle = '#213c31'; ctx.font = 'bold 43px Georgia'; ctx.fillText('Field Notes',38,86);
-    ctx.fillStyle = '#4d6858'; ctx.font = '15px system-ui'; ctx.fillText('PAPERLIFT / SAMPLE DOCUMENT',39,119);
-    ctx.fillStyle = '#7b8b73'; ctx.fillRect(39,148,400,2);
-    ctx.fillStyle = '#294339'; ctx.font = 'bold 19px system-ui'; ctx.fillText('A morning in the garden',39,198);
-    ctx.font = '16px system-ui';
-    ['The first rain arrived before breakfast.', 'By noon, the beds were ready for planting.', 'Bring a pencil and check the seed trays.'].forEach((line,i) => ctx.fillText(line,39,231+i*28));
-    ctx.fillStyle = '#b7c0a0'; ctx.fillRect(39,335,396,84);
-    ctx.fillStyle = '#294339'; ctx.fillText('Next visit: water the seedlings.',56,382);
-    ctx.restore();
-    return surface;
-  }
-
-  return {box,canvas,pixels,clamp,valid,detect,straighten,finish,pdf,sample};
+  return {box,canvas,pixels,clamp,valid,detect,trace,edgeMidpoints,straighten,finish};
 })();
