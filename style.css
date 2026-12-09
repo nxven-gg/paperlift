@@ -114,6 +114,12 @@ video { display: block; width: 100%; max-height: 54vh; background: #24392f; }
 #annotation-tools { padding: 1px 0 0; border: 0; background: white; }
 .camera-buttons { justify-content: space-between; }
 [hidden] { display: none !important; }
+#rebuild-controls { margin-top: 12px; }
+.paper-settings { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 4px; }
+.paper-settings label { display: grid; gap: 5px; min-width: 0; }
+.paper-settings select { min-width: 0; width: 100%; border: 1px solid #becdc3; border-radius: 8px; padding: 7px; color: var(--ink); background: white; }
+.fine-rotation { display: inline-flex; align-items: center; gap: 6px; font-size: .9rem; }
+.fine-rotation input { width: 65px; border: 1px solid #becdc3; border-radius: 8px; padding: 6px; }
 .phone-pair, .phone-sender { display:grid; gap:14px; padding:20px; line-height:1.5; }
 .phone-sender { max-width:580px; margin:auto; }
 #phone-qr { width:min(100%,290px); height:auto; margin:auto; border:1px solid var(--line); }

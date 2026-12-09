@@ -42,7 +42,7 @@
               <figure class="after"><div class="sample-frame"><canvas id="sample-clean"></canvas></div><figcaption>Corrected scan</figcaption></figure>
             </div>
             <div class="intake"><h3>Add a document</h3><p>Drop photos here, or capture a page with your camera.</p>
-              <div class="buttons"><button class="primary" id="upload">Choose photos</button><button id="phone-camera">Scan with phone</button><button id="camera">Use camera</button><button class="text-button" id="demo">Try a sample</button></div>
+              <div class="buttons"><button class="primary" id="upload">Choose photos or PDF</button><button id="phone-camera">Scan with phone</button><button id="camera">Use camera</button><button class="text-button" id="demo">Try a sample</button></div>
             </div>
           </div>
           <div id="editor" class="editor" hidden>
@@ -55,8 +55,10 @@
           <div id="scan-controls" hidden>
             <div class="mode-tabs" role="group" aria-label="Workspace mode"><button id="mode-scan" aria-pressed="true">Scan settings</button><button id="mode-edit" aria-pressed="false">Edit &amp; sign</button></div>
             <div class="control-row" id="scan-settings"><div class="buttons filters" role="group" aria-label="Scan appearance"><button data-filter="color">Original color</button><button data-filter="clean">Clean</button><button data-filter="gray">Gray</button><button data-filter="bw">B&amp;W</button></div>
-              <div class="buttons"><button id="recrop">Adjust edges</button><button id="rotate">Rotate 90°</button></div></div>
+              <div class="buttons"><button id="recrop">Adjust edges</button><button id="rotate">Rotate 90°</button></div>
+              <label class="fine-rotation">Fine rotate <input id="fine-rotate" type="number" min="-8" max="8" step="0.1" value="0">°</label></div>
             <div id="annotation-tools" aria-label="PDF editing tools"></div>
+            <div id="rebuild-controls" hidden><button id="rebuild">Rebuild searchable PDF</button></div>
           </div>
         </div>
       </section>
@@ -65,14 +67,18 @@
         <div class="page-body">
           <p id="no-pages">Your pages will appear here.</p>
           <ol id="pages"></ol>
-          <div class="buttons" id="add-controls" hidden><button id="add">Add photos</button><button id="more-phone">Scan with phone</button><button id="more-camera">Camera</button></div>
+          <div class="buttons" id="add-controls" hidden><button id="add">Add photos or PDF</button><button id="more-phone">Scan with phone</button><button id="more-camera">Camera</button></div>
         </div>
         <div class="export"><label for="filename">Document name</label><div class="filename"><input id="filename" value="Paperlift scan" maxlength="100"><span>.pdf</span></div>
+          <div class="paper-settings">
+            <label>Paper size <select id="paper-size"><option value="a4">A4</option><option value="a5">A5</option><option value="a3">A3</option><option value="letter">Letter</option><option value="legal">Legal</option></select></label>
+            <label>Orientation <select id="paper-orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
+          </div>
           <button id="download" class="primary" disabled>Download PDF</button><button id="share" disabled>Share editable copy</button></div>
       </aside>
     </div>
     <p id="status" class="status" role="status" aria-live="polite"></p>
-    <input id="files" type="file" accept="image/*" multiple hidden>
+    <input id="files" type="file" accept="image/*,application/pdf,.pdf" multiple hidden>
     <input id="capture" type="file" accept="image/*" capture="environment" hidden>
     <dialog id="phone-dialog" aria-labelledby="phone-title">
       <div class="panel-head"><h2 id="phone-title">Scan with your phone</h2><button id="phone-close">Close</button></div>

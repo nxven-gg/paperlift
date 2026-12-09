@@ -20,7 +20,7 @@ function newPage(source, name) {
 }
 
 function rendered(page) {
-  page.straight ??= Scan.straighten(page.source, page.points, page.mids, page.autoCrop ? .005 : 0);
+  page.straight ??= Scan.deskew(Scan.straighten(page.source, page.points, page.mids, page.autoCrop ? .005 : 0),page.fineAngle);
   if (!page.rotation && page.filter === 'color') return page.straight;
   page.finished ??= Scan.finish(page.straight, page.filter, page.rotation);
   return page.finished;
@@ -35,6 +35,7 @@ function setBusy(busy) {
   state.busy = busy;
   for (const id of ['upload','camera','demo','add','more-camera','phone-camera','more-phone']) $(id).disabled = busy;
   $('download').disabled = busy || state.pages.length === 0;
+  $('rebuild').disabled = busy || state.pages.length === 0;
   $('share').disabled = busy || state.pages.length === 0;
   $('drop').setAttribute('aria-busy', String(busy));
 }
@@ -185,14 +186,43 @@ function append(pages) {
   showPage(pages[0]);
 }
 
+async function importPdf(file, name) {
+  const reader = await import('./pdf-reader/pdf.mjs');
+  reader.GlobalWorkerOptions.workerSrc = new URL('pdf-reader/pdf.worker.mjs',location.href).href;
+  const task = reader.getDocument({data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false,enableXfa:false});
+  try {
+    const pdf = await task.promise;
+    if (pdf.numPages > 32) throw new Error('Import up to 32 PDF pages at a time.');
+    const pages = [];
+    for (let i=1; i<=pdf.numPages; i++) {
+      status(`Opening PDF page ${i} of ${pdf.numPages}…`);
+      const sheet = await pdf.getPage(i);
+      const base = sheet.getViewport({scale:1});
+      const scale = Math.min(300/72,4608/Math.max(base.width,base.height),Math.sqrt(80_000_000/(pdf.numPages*base.width*base.height)));
+      const viewport = sheet.getViewport({scale});
+      const image = Scan.canvas(Math.ceil(viewport.width),Math.ceil(viewport.height));
+      await sheet.render({canvasContext:Scan.pixels(image),viewport}).promise;
+      pages.push(pageFromImage(image,`${name} · ${i}`));
+      sheet.cleanup();
+    }
+    return pages;
+  } finally {
+    await task.destroy();
+  }
+}
+
 async function importFiles(files) {
   if (!files.length || state.busy) return;
   setBusy(true);
-  status('Opening images…');
+  status('Opening documents…');
   const added = [], rejected = [];
   try {
     for (const file of files) {
-      try { added.push(newPage(await loadImage(file), file.name.replace(/\.[^.]+$/, '') || file.name)); }
+      try {
+        const name=file.name.replace(/\.[^.]+$/, '') || file.name;
+        if (file.type==='application/pdf' || /\.pdf$/i.test(file.name)) added.push(...await importPdf(file,name));
+        else added.push(newPage(await loadImage(file),name));
+      }
       catch { rejected.push(file.name); }
     }
     append(added);
@@ -333,6 +363,11 @@ function syncMode() {
   $('mode-scan').setAttribute('aria-pressed', String(!editing));
   $('mode-edit').setAttribute('aria-pressed', String(editing));
   $('scan-settings').hidden = editing;
+  $('rebuild-controls').hidden = !editing;
+  const fine = $('fine-rotate');
+  fine.value = state.selected?.fineAngle ?? 0;
+  fine.disabled = !state.selected || PaperEditor.hasAnnotations(state.selected);
+  fine.title = fine.disabled && state.selected ? 'Fine rotate before adding marks.' : '';
   PaperEditor.refresh();
 }
 for (const mode of ['scan', 'edit']) {
@@ -342,6 +377,14 @@ for (const mode of ['scan', 'edit']) {
     paint();
   });
 }
+$('fine-rotate').addEventListener('change',event=>{
+  const page=state.selected;
+  if (!page || PaperEditor.hasAnnotations(page)) return;
+  page.fineAngle=Scan.clamp(event.target.valueAsNumber || 0,-8,8);
+  event.target.value=page.fineAngle;
+  page.straight=page.finished=null;
+  paint();
+});
 window.addEventListener('resize',paint);
 
 const dialog = $('camera-dialog'), video = $('video');
@@ -437,32 +480,75 @@ $('take').addEventListener('click', async () => {
   }
 });
 
-$('download').addEventListener('click',async () => {
+const paperSizes = {a4:[210,297],a5:[148,210],a3:[297,420],letter:[215.9,279.4],legal:[215.9,355.6]};
+
+async function makeOcrWorker() {
+  if (!window.Tesseract) {
+    await new Promise((resolve,reject) => {
+      const script = document.createElement('script');
+      script.src = 'ocr/tesseract.min.js';
+      script.onload = resolve;
+      script.onerror = () => { script.remove(); reject(new Error('OCR could not load.')); };
+      document.head.append(script);
+    });
+  }
+  const assets = new URL('ocr/',location.href);
+  return Tesseract.createWorker('eng',1,{
+    workerPath: new URL('worker.min.js',assets).href,
+    corePath: new URL('tesseract-core-lstm.wasm.js',assets).href,
+    langPath: assets.href.replace(/\/$/,''),
+    workerBlobURL: false
+  });
+}
+
+async function exportPdf(rebuild = false) {
   if (!state.pages.length || state.busy) return;
   const pages = state.pages.slice();
   const name = $('filename').value.trim().replace(/\.pdf$/i,'').replace(/[<>:"/\\|?*\u0000-\u001f]/g,'-') || 'paperlift-scan';
   setBusy(true);
-  status('Building PDF…');
+  status(rebuild ? 'Loading on-device text recognition…' : 'Building PDF…');
+  const paper=paperSizes[$('paper-size').value].map(mm=>mm*72/25.4);
+  if ($('paper-orientation').value==='landscape') paper.reverse();
+  let worker;
+  let wordCount=0;
   try {
     await nextFrame();
+    if (rebuild) worker=await makeOcrWorker();
     const blob = await PaperEditor.pdf(pages, page => {
       const image = rendered(page);
       releaseBuffers(page);
       return image;
+    }, {
+      paper,
+      recognize: worker && (async (surface,index) => {
+        status(`Recognizing text on page ${index+1} of ${pages.length}…`);
+        const {data} = await worker.recognize(surface,{}, {blocks:true});
+        const words = (data.blocks ?? []).flatMap(block=>block.paragraphs)
+          .flatMap(paragraph=>paragraph.lines).flatMap(line=>line.words)
+          .filter(word=>word.text.trim() && word.bbox.x1>word.bbox.x0 && word.bbox.y1>word.bbox.y0);
+        wordCount+=words.length;
+        return words;
+      })
     });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${name}.pdf`;
+    link.download = rebuild ? `${name} - searchable.pdf` : `${name}.pdf`;
     document.body.append(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url),30000);
-    status(`PDF ready with ${pages.length} ${pages.length === 1 ? 'page' : 'pages'}.`);
+    status(rebuild ? (wordCount ? `Searchable PDF ready with ${pages.length} ${pages.length === 1 ? 'page' : 'pages'}.` : 'PDF ready. Text recognition found no text.') : `PDF ready with ${pages.length} ${pages.length === 1 ? 'page' : 'pages'}.`);
   } catch {
-    status('Could not create the PDF. Try again.');
-  } finally { pages.forEach(releaseBuffers); setBusy(false); }
-});
+    status(rebuild ? 'Could not rebuild the PDF. Try again or use Download PDF.' : 'Could not create the PDF. Try again.');
+  } finally {
+    if (worker) await worker.terminate().catch(()=>{});
+    pages.forEach(releaseBuffers);
+    setBusy(false);
+  }
+}
+$('download').addEventListener('click',()=>exportPdf());
+$('rebuild').addEventListener('click',()=>exportPdf(true));
 
 PaperEditor.init({canvas:view, toolbar:$('annotation-tools'), getPage:() => state.mode === 'edit' ? state.selected : null, redraw:paint, status});
 PaperShare.mount({

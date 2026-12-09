@@ -327,6 +327,57 @@ const Scan = (() => {
     return estimate;
   }
 
+  function deskewAngle(source) {
+    const {width,height,light} = preview(source);
+    const edges = [];
+    for (let y=Math.ceil(height*.05); y<height*.95-1; y++) {
+      for (let x=Math.ceil(width*.06); x<width*.94-1; x++) {
+        const at=y*width+x, delta=Math.abs(light[at-width]-light[at+width]);
+        if (delta>28 && delta>Math.abs(light[at-1]-light[at+1])*1.1) edges.push([x-width/2,y,Math.min(90,delta)]);
+      }
+    }
+    if (edges.length<150) return 0;
+    function score(angle) {
+      const slope=Math.tan(angle*Math.PI/180), margin=Math.ceil(width*.07);
+      const histogram=new Float32Array(height+2*margin+3);
+      for (const [x,y,weight] of edges) {
+        const pos=y-x*slope+margin, row=Math.floor(pos), fractional=pos-row;
+        histogram[row]+=weight*(1-fractional);
+        histogram[row+1]+=weight*fractional;
+      }
+      return histogram.reduce((sum,value,i)=>sum+(value+(histogram[i+1]??0))**2,0);
+    }
+    const zero=score(0);
+    let best=zero, angle=0;
+    for (let guess=-6; guess<=6; guess+=.25) {
+      const result=score(guess);
+      if (result>best) { best=result; angle=guess; }
+    }
+    const coarse=angle;
+    for (let offset=-4; offset<=4; offset++) {
+      const guess=coarse+offset*.05, result=score(guess);
+      if (result>best) { best=result; angle=guess; }
+    }
+    return Math.abs(angle)<.15 || best<zero*1.025 ? 0 : -angle;
+  }
+
+  function deskew(source, fineAngle = 0) {
+    const angle=deskewAngle(source)+fineAngle;
+    if (Math.abs(angle)<.05) return source;
+    const radians=angle*Math.PI/180, sin=Math.abs(Math.sin(radians)), cos=Math.cos(radians);
+    const w=source.width, h=source.height;
+    const fit=Math.min(w/(w*cos+h*sin),h/(h*cos+w*sin));
+    const output=canvas(w,h), ctx=pixels(output);
+    ctx.fillStyle='white';
+    ctx.fillRect(0,0,w,h);
+    ctx.imageSmoothingQuality='high';
+    ctx.translate(w/2,h/2);
+    ctx.rotate(radians);
+    ctx.scale(fit,fit);
+    ctx.drawImage(source,-w/2,-h/2);
+    return output;
+  }
+
   function finish(source, filter, rotation) {
     if (filter === 'color' && rotation % 360 === 0) return source;
     const sideways = rotation % 180 !== 0;
@@ -368,8 +419,10 @@ const Scan = (() => {
         // Compare ink with the local paper level, even when the shadow is deep.
         const illumination = Math.max(24,local);
         if (filter === 'bw') {
-          const ink = illumination-value-detail*.18 > Math.max(13,illumination*.24);
-          data[i] = data[i+1] = data[i+2] = ink ? 0 : 255;
+          const contrast = (illumination-value-detail*.14)/illumination;
+          // Keep gray coverage on the edges of letters rather than thickening every stroke.
+          const tone = (1-clamp((contrast-.17)/.49,0,1))*255;
+          data[i] = data[i+1] = data[i+2] = tone;
           continue;
         }
         const normalized = (value+detail*.22)*255/illumination;
@@ -386,5 +439,5 @@ const Scan = (() => {
   }
 
 
-  return {box,canvas,pixels,clamp,valid,detect,trace,edgeMidpoints,straighten,finish};
+  return {box,canvas,pixels,clamp,valid,detect,trace,edgeMidpoints,straighten,deskew,finish};
 })();

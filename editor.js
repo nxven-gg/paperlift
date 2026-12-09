@@ -401,7 +401,7 @@ const PaperEditor = (() => {
     return '<'+hex+'>';
   }
 
-  async function pdf(pages,rendered) {
+  async function pdf(pages,rendered,{paper,recognize} = {}) {
     const chunks = [], offsets = [0], encoder = new TextEncoder();
     const pageIds = [], widgetIds = [];
     let length = 0, lastId = 0;
@@ -422,10 +422,10 @@ const PaperEditor = (() => {
       } else push(' >>');
       push('\nendobj\n');
     }
-    async function image(surface, bilevel) {
-      if (bilevel && typeof CompressionStream === 'function') {
-        const stride = Math.ceil(surface.width / 8);
-        const bits = new Uint8Array(stride * surface.height);
+    async function image(surface, grayscale) {
+      if (grayscale && typeof CompressionStream === 'function') {
+        const stride = surface.width;
+        const samples = new Uint8Array(stride * surface.height);
         const ctx = surface.getContext('2d');
         // Encode strips to avoid allocating a second full RGBA copy of a phone photo.
         for (let top = 0; top < surface.height; top += 128) {
@@ -434,14 +434,14 @@ const PaperEditor = (() => {
           for (let y = 0, i = 0; y < rows; y++) {
             const row = (top + y) * stride;
             for (let x = 0; x < surface.width; x++, i += 4) {
-              if (data[i] >= 128) bits[row + (x >> 3)] |= 128 >> (x & 7);
+              samples[row+x] = data[i];
             }
           }
         }
-        const compressed = new Blob([bits]).stream().pipeThrough(new CompressionStream('deflate'));
+        const compressed = new Blob([samples]).stream().pipeThrough(new CompressionStream('deflate'));
         const id = reserve();
         object(id,'/Type /XObject /Subtype /Image /Width '+surface.width+' /Height '+surface.height+
-          ' /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode',new Uint8Array(await new Response(compressed).arrayBuffer()));
+          ' /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode',new Uint8Array(await new Response(compressed).arrayBuffer()));
         return id;
       }
       const blob = await new Promise(resolve => surface.toBlob(resolve,'image/jpeg',.97));
@@ -459,8 +459,12 @@ const PaperEditor = (() => {
     for (const [pageIndex,page] of pages.entries()) {
       const surface = await rendered(page);
       const marks = page.annotations ?? [];
-      const size = 842/Math.max(surface.width,surface.height);
+      const pageSize = paper ?? [surface.width,surface.height].map(length=>length*842/Math.max(surface.width,surface.height));
+      const [pageWidth,pageHeight] = pageSize.map(n);
+      const inset = paper ? 12 : 0;
+      const size = Math.min((pageWidth-inset*2)/surface.width,(pageHeight-inset*2)/surface.height);
       const w = n(surface.width*size), h = n(surface.height*size), unit = Math.min(w,h);
+      const offsetX = n((pageWidth-w)/2), offsetY = n((pageHeight-h)/2);
       const pageId = reserve(), widgets = [];
       pageIds.push(pageId);
       // Browser fonts supply glyphs outside WinAnsi, including Arabic, CJK, and emoji.
@@ -473,7 +477,22 @@ const PaperEditor = (() => {
       }
       const photo = await image(background, page.filter === 'bw' && background === surface);
       if (background !== surface) background.width = background.height = 1;
-      const commands = ['q '+w+' 0 0 '+h+' 0 0 cm /Paper Do Q'];
+      const commands = ['q 1 0 0 1 '+offsetX+' '+offsetY+' cm','q '+w+' 0 0 '+h+' 0 0 cm /Paper Do Q'];
+      if (recognize) {
+        const words = await recognize(surface,pageIndex);
+        const sx=w/surface.width, sy=h/surface.height;
+        commands.push('q');
+        for (const {text,bbox} of words) {
+          const {x0,y0,x1,y1} = bbox;
+          const fontSize = Math.max(1,(y1-y0)*sy);
+          const visibleEncoding = text.replace(/[^\x20-\x7e\xa0-\xff]/g,'?');
+          const hex = Array.from(visibleEncoding,c=>c.charCodeAt(0).toString(16).padStart(2,'0')).join('');
+          measure.font=fontSize+'px Arial, sans-serif';
+          const stretch=100*(x1-x0)*sx/Math.max(.1,measure.measureText(visibleEncoding).width);
+          commands.push('/Span << /ActualText '+pdfString(text)+' >> BDC BT /Helv '+n(fontSize)+' Tf 3 Tr '+n(stretch)+' Tz 1 0 0 1 '+n(x0*sx)+' '+n(h-y1*sy)+' Tm <'+hex+'> Tj ET EMC');
+        }
+        commands.push('Q');
+      }
       for (const item of marks) {
         if (item.strokes) {
           commands.push('q '+(item.type === 'signature' ? '.078 .157 .286' : '.086 .239 .345')+' RG '+n(unit*item.width)+' w 1 J 1 j');
@@ -515,7 +534,7 @@ const PaperEditor = (() => {
         const appearance = reserve(), widget = reserve();
         object(appearance,'/Type /XObject /Subtype /Form /BBox [0 0 '+n(fw)+' '+n(fh)+'] /Resources << /XObject << /Field '+ref(graphic)+' >> >>',
           'q '+n(fw)+' 0 0 '+n(fh)+' 0 0 cm /Field Do Q');
-        const rect = [item.x*w,h-(item.y+item.h)*h,(item.x+item.w)*w,h-item.y*h].map(n).join(' ');
+        const rect = [offsetX+item.x*w,offsetY+h-(item.y+item.h)*h,offsetX+(item.x+item.w)*w,offsetY+h-item.y*h].map(n).join(' ');
         const label = item.label || 'Field';
         const key = label.replaceAll('.',' ')+' '+(pageIndex+1)+'-'+(widgets.length+1);
         object(widget,'/Type /Annot /Subtype /Widget /FT /Tx /F 4 /P '+ref(pageId)+' /Rect ['+rect+'] /T '+pdfString(key)+
@@ -524,8 +543,8 @@ const PaperEditor = (() => {
         widgets.push(widget); widgetIds.push(widget);
       }
       const content = reserve();
-      object(content,'',commands.join('\n'));
-      object(pageId,'/Type /Page /Parent '+ref(tree)+' /MediaBox [0 0 '+w+' '+h+'] /Resources << /XObject << /Paper '+ref(photo)+
+      object(content,'',commands.concat('Q').join('\n'));
+      object(pageId,'/Type /Page /Parent '+ref(tree)+' /MediaBox [0 0 '+pageWidth+' '+pageHeight+'] /Resources << /XObject << /Paper '+ref(photo)+
         ' >> /Font << /Helv '+ref(font)+' >> >> /Contents '+ref(content)+' /Annots '+refs(widgets));
     }
     let form = '';
