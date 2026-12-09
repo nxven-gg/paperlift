@@ -15,6 +15,8 @@
   <script defer src="focus.js"></script>
   <script defer src="editor.js"></script>
   <script defer src="share.js"></script>
+  <script defer src="qrcode.js"></script>
+  <script defer src="phone.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -22,7 +24,7 @@
     <a class="brand" href="./" aria-label="Paperlift home"><i class="brand-mark" aria-hidden="true"></i>Paperlift</a>
     <button class="open-project" id="open-project">Open project</button>
   </div></header>
-  <main>
+  <main id="studio">
     <div class="title-row"><div><h1>Scan studio<span aria-hidden="true">.</span></h1><p class="intro">Capture a page, mark it up, and send it for signing.</p></div></div>
     <div class="layout">
       <section class="work panel" aria-label="Scan workspace">
@@ -34,7 +36,7 @@
               <figure class="after"><div class="sample-frame"><canvas id="sample-clean"></canvas></div><figcaption>Corrected scan</figcaption></figure>
             </div>
             <div class="intake"><h3>Add a document</h3><p>Drop photos here, or capture a page with your camera.</p>
-              <div class="buttons"><button class="primary" id="upload">Choose photos</button><button id="camera">Use camera</button><button class="text-button" id="demo">Try a sample</button></div>
+              <div class="buttons"><button class="primary" id="upload">Choose photos</button><button id="phone-camera">Scan with phone</button><button id="camera">Use camera</button><button class="text-button" id="demo">Try a sample</button></div>
             </div>
           </div>
           <div id="editor" class="editor" hidden>
@@ -57,7 +59,7 @@
         <div class="page-body">
           <p id="no-pages">Your pages will appear here.</p>
           <ol id="pages"></ol>
-          <div class="buttons" id="add-controls" hidden><button id="add">Add photos</button><button id="more-camera">Camera</button></div>
+          <div class="buttons" id="add-controls" hidden><button id="add">Add photos</button><button id="more-phone">Scan with phone</button><button id="more-camera">Camera</button></div>
         </div>
         <div class="export"><label for="filename">Document name</label><div class="filename"><input id="filename" value="Paperlift scan" maxlength="100"><span>.pdf</span></div>
           <button id="download" class="primary" disabled>Download PDF</button><button id="share" disabled>Share editable copy</button></div>
@@ -66,6 +68,15 @@
     <p id="status" class="status" role="status" aria-live="polite"></p>
     <input id="files" type="file" accept="image/*" multiple hidden>
     <input id="capture" type="file" accept="image/*" capture="environment" hidden>
+    <dialog id="phone-dialog" aria-labelledby="phone-title">
+      <div class="panel-head"><h2 id="phone-title">Scan with your phone</h2><button id="phone-close">Close</button></div>
+      <div class="phone-pair">
+        <p>Scan this QR with your phone camera. Open the link, take photos, then tap <strong>Send to computer</strong>.</p>
+        <canvas id="phone-qr" aria-label="Phone pairing QR code" hidden></canvas>
+        <input id="phone-address" aria-label="Phone pairing link" readonly hidden>
+        <p id="phone-wait" role="status"></p>
+      </div>
+    </dialog>
     <dialog id="camera-dialog">
       <div class="panel-head"><h2>Capture a page</h2><button id="close-camera">Close</button></div>
       <video id="video" autoplay playsinline muted></video>
@@ -73,6 +84,18 @@
       <p id="camera-status" role="status"></p>
       <div class="buttons camera-buttons"><button id="native-camera">Open device camera</button><button id="take" class="primary" disabled>Take photo</button></div>
     </dialog>
+  </main>
+  <main id="phone-sender" hidden>
+    <section class="panel phone-sender">
+      <h1>Send scans</h1>
+      <p>Take one or more photos, then send them to your computer. Paperlift encrypts the batch and transfers it through ntfy.sh.</p>
+      <div class="buttons"><button class="primary" id="phone-take" disabled>Take photo</button><button id="phone-photos" disabled>Choose photos</button></div>
+      <input id="phone-native" type="file" accept="image/*" capture="environment" hidden>
+      <input id="phone-files" type="file" accept="image/*" multiple hidden>
+      <ol id="phone-queue"></ol>
+      <button class="primary" id="phone-send" disabled>Send to computer</button>
+      <p id="phone-send-status" role="status"></p>
+    </section>
   </main>
 </body>
 </html>

@@ -350,5 +350,5 @@ const PaperShare = (() => {
     window.addEventListener('hashchange',openFragment);
     openFragment();
   }
-  return {create,readFile,readLink,shortLink,mount};
+  return {create,readFile,readLink,shortLink,mount,base64,fromBase64};
 })();

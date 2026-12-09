@@ -14,12 +14,13 @@ function newPage(source, name) {
   const detected = Scan.detect(source);
   const page = pageFromImage(source, name, detected ?? Scan.box());
   page.cropping = !detected;
+  page.autoCrop = Boolean(detected);
   if (detected) page.mids = Scan.trace(source, detected);
   return page;
 }
 
 function rendered(page) {
-  page.straight ??= Scan.straighten(page.source, page.points, page.mids);
+  page.straight ??= Scan.straighten(page.source, page.points, page.mids, page.autoCrop ? .005 : 0);
   if (!page.rotation && page.filter === 'color') return page.straight;
   page.finished ??= Scan.finish(page.straight, page.filter, page.rotation);
   return page.finished;
@@ -32,7 +33,7 @@ function releaseBuffers(page) {
 
 function setBusy(busy) {
   state.busy = busy;
-  for (const id of ['upload','camera','demo','add','more-camera']) $(id).disabled = busy;
+  for (const id of ['upload','camera','demo','add','more-camera','phone-camera','more-phone']) $(id).disabled = busy;
   $('download').disabled = busy || state.pages.length === 0;
   $('share').disabled = busy || state.pages.length === 0;
   $('drop').setAttribute('aria-busy', String(busy));
@@ -203,6 +204,7 @@ async function importFiles(files) {
 function setPoints(page, points, mids = Scan.edgeMidpoints(points)) {
   if (!Scan.valid(points)) return;
   page.points = points;
+  page.autoCrop = false;
   page.mids = mids;
   page.straight = page.finished = null;
   paint();
@@ -486,4 +488,12 @@ PaperShare.mount({
     status('Editable copy opened. Select a field or add your own marks.');
   },
   status
+});
+PhoneCapture.mount({
+  loadImage,
+  receive: pages => {
+    state.mode = 'scan';
+    append(pages.map(({image,name}) => newPage(image,name)));
+    status(pages.length+' '+(pages.length===1?'phone photo added.':'phone photos added.'));
+  }
 });

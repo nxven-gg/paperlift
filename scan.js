@@ -207,7 +207,7 @@ const Scan = (() => {
     return [x1 - x0 + g * x1, x3 - x0 + h * x3, x0, y1 - y0 + g * y1, y3 - y0 + h * y3, y0, g, h];
   }
 
-  function straighten(source, points, midpoints) {
+  function straighten(source, points, midpoints, inset = 0) {
     const distance = ([x,y],[a,b]) => Math.hypot((x-a)*source.width,(y-b)*source.height);
     let w = Math.max(distance(points[0],points[1]),distance(points[3],points[2]));
     let h = Math.max(distance(points[0],points[3]),distance(points[1],points[2]));
@@ -238,12 +238,12 @@ const Scan = (() => {
     const image = ctx.createImageData(output.width,output.height);
     const input = pixels(source).getImageData(0,0,source.width,source.height).data;
     for (let y = 0, at = 0; y < output.height; y++) {
-      const v = (y+.5)/output.height;
+      const v = inset+(y+.5)/output.height*(1-2*inset);
       const bendV = 4*v*(1-v);
       const horizontalX = (1-v)*bends[0][0]+v*bends[2][0];
       const horizontalY = (1-v)*bends[0][1]+v*bends[2][1];
       for (let x = 0; x < output.width; x++,at += 4) {
-        const u = (x+.5)/output.width, z = 1+g*u+k*v;
+        const u = inset+(x+.5)/output.width*(1-2*inset), z = 1+g*u+k*v;
         let px = (a*u+b*v+c)/z, py = (d*u+e*v+f)/z;
         if (curved) {
           const bendU = 4*u*(1-u);
@@ -291,6 +291,52 @@ const Scan = (() => {
     return {map,cols,rows};
   }
 
+  function cleanupMap(source) {
+    const scale = Math.min(1, 520/Math.max(source.width,source.height));
+    const w = Math.max(1,Math.round(source.width*scale)), h = Math.max(1,Math.round(source.height*scale));
+    const ctx = pixels(canvas(w,h));
+    ctx.drawImage(source,0,0,w,h);
+    const {data} = ctx.getImageData(0,0,w,h);
+    let light = new Uint8Array(w*h);
+    for (let i=0; i<light.length; i++) light[i] = luma(data[4*i],data[4*i+1],data[4*i+2]);
+    const outside = new Uint8Array(light.length), queue = new Int32Array(light.length);
+    let head = 0, tail = 0;
+    function visit(i) {
+      if (outside[i]) return;
+      const x=i%w, y=Math.floor(i/w), edge=Math.min(x/w,(w-1-x)/w,y/h,(h-1-y)/h);
+      if (edge > .15) return;
+      const r=data[i*4], g=data[i*4+1], b=data[i*4+2];
+      const chroma=Math.max(r,g,b)-Math.min(r,g,b);
+      if (chroma < 44 && !(edge < .028 && light[i] < 110)) return;
+      outside[i]=1;
+      queue[tail++]=i;
+    }
+    for (let x=0; x<w; x++) { visit(x); visit((h-1)*w+x); }
+    for (let y=0; y<h; y++) { visit(y*w); visit(y*w+w-1); }
+    while (head<tail) {
+      const i=queue[head++];
+      if (i%w) visit(i-1);
+      if (i%w<w-1) visit(i+1);
+      if (i>=w) visit(i-w);
+      if (i+w<light.length) visit(i+w);
+    }
+    // Closing fills small ink strokes in the lighting model while following wider shadows.
+    const radius=Math.max(2,Math.round(Math.min(w,h)*.009));
+    for (const choose of [Math.max,Math.min]) {
+      for (const [stride, extent] of [[1,w],[w,h]]) {
+        const next=new Uint8Array(light.length);
+        for (let i=0; i<light.length; i++) {
+          const axis=stride===1 ? i%w : Math.floor(i/w);
+          let value=light[i];
+          for (let d=Math.max(-axis,-radius); d<=Math.min(extent-1-axis,radius); d++) value=choose(value,light[i+d*stride]);
+          next[i]=value;
+        }
+        light=next;
+      }
+    }
+    return {w,h,outside,light};
+  }
+
   function finish(source, filter, rotation) {
     if (filter === 'color' && rotation % 360 === 0) return source;
     const sideways = rotation % 180 !== 0;
@@ -306,9 +352,14 @@ const Scan = (() => {
     for (let i = 0; i < light.length; i++) light[i] = Math.round(luma(data[i*4],data[i*4+1],data[i*4+2]));
     const adaptive = filter === 'clean' || filter === 'bw';
     const {map,cols,rows} = adaptive ? paperColors(image) : {map:null,cols:1,rows:1};
+    const cleanup = adaptive ? cleanupMap(output) : null;
+    const lighting = adaptive ? Float32Array.from({length:cols*rows}, (_,i) => luma(map[i*3],map[i*3+1],map[i*3+2])) : null;
     for (let y = 0; y < h; y++) {
       const gy = clamp((y+.5)*rows/h-.5,0,rows-1);
       const top = Math.floor(gy)*cols, bottom = Math.min(rows-1,Math.floor(gy)+1)*cols, fy = gy%1;
+      const sy = adaptive ? clamp((y+.5)*cleanup.h/h-.5,0,cleanup.h-1) : 0;
+      const ly = Math.floor(sy), dy = sy-ly;
+      const nw = adaptive ? ly*cleanup.w : 0, sw = adaptive ? Math.min(ly+1,cleanup.h-1)*cleanup.w : 0;
       for (let x = 0; x < w; x++) {
         const at = y*w+x, i = at*4, value = light[at];
         let detail = 0;
@@ -320,11 +371,22 @@ const Scan = (() => {
           continue;
         }
         const gx = clamp((x+.5)*cols/w-.5,0,cols-1), left = Math.floor(gx), right = Math.min(cols-1,left+1), fx = gx%1;
+        const sx=clamp((x+.5)*cleanup.w/w-.5,0,cleanup.w-1);
+        const lx=Math.floor(sx), rx=Math.min(lx+1,cleanup.w-1);
+        if (cleanup.outside[Math.round(sy)*cleanup.w+Math.round(sx)]) {
+          data[i]=data[i+1]=data[i+2]=255;
+          continue;
+        }
+        const dx=sx-lx;
+        const local=(1-dy)*((1-dx)*cleanup.light[nw+lx]+dx*cleanup.light[nw+rx])+dy*((1-dx)*cleanup.light[sw+lx]+dx*cleanup.light[sw+rx]);
+        const tl=(top+left)*3, tr=(top+right)*3, bl=(bottom+left)*3, br=(bottom+right)*3;
+        const a=(1-fx)*(1-fy), b=fx*(1-fy), c=(1-fx)*fy, d=fx*fy;
+        const broad = a*lighting[top+left]+b*lighting[top+right]+c*lighting[bottom+left]+d*lighting[bottom+right];
+        const adjustment=clamp(local-broad,-68,20);
         for (let channel = 0; channel < 3; channel++) {
-          const upper = (1-fx)*map[(top+left)*3+channel]+fx*map[(top+right)*3+channel];
-          const lower = (1-fx)*map[(bottom+left)*3+channel]+fx*map[(bottom+right)*3+channel];
-          const paper = upper+(lower-upper)*fy;
-          data[i+channel] = ((data[i+channel]+detail)*250/paper-244)*1.18+250;
+          const paper=a*map[tl+channel]+b*map[tr+channel]+c*map[bl+channel]+d*map[br+channel];
+          const normalized=(data[i+channel]+detail*.45)*255/Math.max(92,paper+adjustment);
+          data[i+channel] = 255-Math.max(0,232-normalized)*1.43;
         }
         if (filter === 'bw') {
           data[i] = data[i+1] = data[i+2] = luma(data[i],data[i+1],data[i+2]) > 222 ? 255 : 0;
