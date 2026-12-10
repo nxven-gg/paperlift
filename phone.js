@@ -81,7 +81,14 @@ const PhoneCapture = (() => {
         poll();
       } catch (error) { report('phone-wait',error.message); }
     }
-    for (const id of ['phone-camera','more-phone']) el(id).addEventListener('click',openReceiver);
+    const onMobile = navigator.userAgentData?.mobile ||
+      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+    for (const id of ['phone-camera','more-phone']) {
+      const button = el(id);
+      button.hidden = onMobile;
+      if (!onMobile) button.addEventListener('click',openReceiver);
+    }
     el('phone-close').addEventListener('click',()=>dialog.close());
     dialog.addEventListener('close',()=>{
       attempt++;
