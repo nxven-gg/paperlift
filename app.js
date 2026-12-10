@@ -448,35 +448,29 @@ dialog.addEventListener('cancel',releaseCamera);
 $('close-camera').addEventListener('click',closeCamera);
 $('native-camera').addEventListener('click',() => { closeCamera(); $('capture').click(); });
 $('take').addEventListener('click', async () => {
-  if (!video.videoWidth || $('take').disabled) return;
-  const attempt = state.cameraAttempt;
-  $('take').disabled = true;
-  $('camera-status').textContent = 'Capturing the page…';
+  if ($('take').disabled || state.busy) return;
+  let source;
   try {
-    let source;
-    if (typeof ImageCapture === 'function') {
-      try {
-        const camera = new ImageCapture(state.stream.getVideoTracks()[0]);
-        const caps = await camera.getPhotoCapabilities().catch(() => null);
-        const settings = caps?.imageWidth?.max ? {imageWidth:caps.imageWidth.max} : {};
-        source = await loadImage(await camera.takePhoto(settings));
-      } catch { /* Devices without still capture use their highest negotiated video frame. */ }
+    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || Math.min(video.videoWidth,video.videoHeight) < 64) {
+      throw new Error('No camera frame');
     }
-    if (attempt !== state.cameraAttempt || !dialog.open) return;
-    const framePixels = video.videoWidth * video.videoHeight;
-    if (!source || source.width*source.height < Math.min(framePixels, 14_000_000)*.85) {
-      if (Math.min(video.videoWidth, video.videoHeight) < 64) throw new Error('No camera frame');
-      source = copyImage(video, video.videoWidth, video.videoHeight);
-    }
-    if (Math.min(source.width, source.height) < 64) throw new Error('Empty camera image');
-    closeCamera();
+    // Copy the displayed frame before yielding. At that point the photo is fixed.
+    source = copyImage(video, video.videoWidth, video.videoHeight);
+  } catch {
+    $('camera-status').textContent = 'No camera frame yet. Try again or open the device camera.';
+    return;
+  }
+  closeCamera();
+  setBusy(true);
+  status('Photo taken. Straightening page…');
+  try {
+    await nextFrame();
     append([newPage(source,'Camera photo')]);
     status('Camera photo added.');
   } catch {
-    if (dialog.open && attempt === state.cameraAttempt) {
-      $('camera-status').textContent = 'Capture failed. Try again or open the device camera.';
-      $('take').disabled = false;
-    }
+    status('Could not process the photo. Try taking it again.');
+  } finally {
+    setBusy(false);
   }
 });
 

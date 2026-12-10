@@ -10,7 +10,7 @@ Choose one paper size and orientation for the entire export. Paperlift centers p
 
 Choose **Scan with phone** on the computer and scan the QR with your phone camera. Open the link, capture or choose several photos, then choose **Send to computer**. Keep the pairing window open while the photos arrive. Pairing lasts 15 minutes. Paperlift uses the same temporary encrypted relay as short links and applies scan cleanup after the photos reach the computer.
 
-Paperlift requests a high-resolution still where the camera supports it and falls back to the negotiated video frame. The focus guide samples detail in the live preview. You can also open the device camera or import its original photo. Processing retains up to 14 megapixels and a 4,608-pixel long edge per page. Clean, grayscale, and black-and-white modes help with different originals.
+Paperlift captures the displayed camera frame as soon as you tap **Take photo**, then straightens it. The focus guide samples detail in the live preview. For a full-resolution still, open the device camera or import its original photo. Processing retains up to 14 megapixels and a 4,608-pixel long edge per page. Clean, grayscale, and black-and-white modes help with different originals.
 
 Choose **Edit & sign** to add text, interactive form fields, drawings, or a handwritten signature. Place marks on the page, select them to edit or move them, and use **Undo edit** to reverse a change. Reorder pages and choose **Download PDF**. PDF readers with form support can fill the exported fields. Browser tabs hold scans in memory. Save an editable file to keep working after you close the tab.
 
