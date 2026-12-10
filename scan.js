@@ -478,7 +478,7 @@ const Scan = (() => {
     return output;
   }
 
-  function finish(source, filter, rotation) {
+  function finish(source, filter, rotation, strength = 'normal') {
     if (filter === 'color' && rotation % 360 === 0) return source;
     const sideways = rotation % 180 !== 0;
     const output = canvas(sideways ? source.height : source.width, sideways ? source.width : source.height);
@@ -493,6 +493,8 @@ const Scan = (() => {
     for (let i = 0; i < light.length; i++) light[i] = Math.round(luma(data[i*4],data[i*4+1],data[i*4+2]));
     const adaptive = filter === 'clean' || filter === 'bw';
     const cleanup = adaptive ? cleanupMap(output) : null;
+    const gain = strength === 'strong' ? 2.35 : strength === 'soft' ? 1.45 : 1.9;
+    const threshold = strength === 'strong' ? .07 : strength === 'soft' ? .14 : .105;
     for (let y = 0; y < h; y++) {
       const sy = adaptive ? clamp((y+.5)*cleanup.h/h-.5,0,cleanup.h-1) : 0;
       const ly = Math.floor(sy), dy = sy-ly;
@@ -518,15 +520,16 @@ const Scan = (() => {
         const local = shadowBoundary(cleanup,Math.round(sx),Math.round(sy),value,lightingAtPixel);
         // Compare ink with the local paper level, even when the shadow is deep.
         const illumination = Math.max(24,local);
+        const contrast = (illumination-value-detail*.3)/illumination;
+        // Local edges can be pale ink even when their average brightness is close to paper.
+        const ink = Math.max(0,contrast-threshold,contrast-.17+Math.max(0,-detail-3)*.011);
         if (filter === 'bw') {
-          const contrast = (illumination-value-detail*.14)/illumination;
           // Keep gray coverage on the edges of letters rather than thickening every stroke.
-          const tone = (1-clamp((contrast-.17)/.49,0,1))*255;
+          const tone = (1-clamp(ink*gain*1.08,0,1))*255;
           data[i] = data[i+1] = data[i+2] = tone;
           continue;
         }
-        const normalized = (value+detail*.22)*255/illumination;
-        const whitened = 255-Math.max(0,219-normalized)*1.57;
+        const whitened = 255-clamp(ink*gain,0,1)*255;
         // Preserve ink color while keeping near-white paper neutral under colored shadows.
         const colorStrength = clamp((255-whitened)/45,0,1);
         for (let channel = 0; channel < 3; channel++) {

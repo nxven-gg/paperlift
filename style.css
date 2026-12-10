@@ -98,6 +98,7 @@ figcaption { padding-top: 13px; text-align: center; color: #dcebdc; font-size: .
 #handles .handle { width:46px; height:46px; border:0; background:transparent; }
 #handles .handle::after { inset:9px; border:2px solid #254e39; border-radius:50%; background:#d6ff89; pointer-events:none; }
 #handles .handle.mid::after { inset:13px; border-radius:5px; background:white; }
+#handles .handle.mid.pinned::after { background:#d6ff89; }
 .crop-options { margin-top:8px; }
 #curve-crop[aria-pressed="true"] { background:#e6f1e5; border-color:var(--green); }
 .handle { position: absolute; transform: translate(-50%,-50%); width: 29px; height: 29px; min-height: 0; border-radius: 50%; border: 2px solid #254e39; background: #d6ff89; padding: 0; touch-action: none; }
@@ -134,6 +135,8 @@ video { display: block; width: 100%; max-height: 54vh; background: #24392f; }
 .paper-settings select { min-width: 0; width: 100%; border: 1px solid #becdc3; border-radius: 8px; padding: 7px; color: var(--ink); background: white; }
 .fine-rotation { display: inline-flex; align-items: center; gap: 6px; font-size: .9rem; }
 .fine-rotation input { width: 65px; border: 1px solid #becdc3; border-radius: 8px; padding: 6px; }
+.ink-setting { display: inline-flex; align-items:center; gap:6px; font-size:.9rem; }
+.ink-setting select { border:1px solid #becdc3; border-radius:8px; color:var(--ink); background:white; padding:6px; }
 .phone-pair, .phone-sender { display:grid; gap:14px; padding:20px; line-height:1.5; }
 .phone-sender { max-width:580px; margin:auto; }
 #phone-qr { width:min(100%,290px); height:auto; margin:auto; border:1px solid var(--line); }

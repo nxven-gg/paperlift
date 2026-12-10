@@ -23,7 +23,7 @@ function newPage(source, name) {
 function rendered(page) {
   page.straight ??= Scan.deskew(Scan.straighten(page.source, page.points, page.mids, page.autoCrop ? .005 : 0),page.fineAngle);
   if (!page.rotation && page.filter === 'color') return page.straight;
-  page.finished ??= Scan.finish(page.straight, page.filter, page.rotation);
+  page.finished ??= Scan.finish(page.straight, page.filter, page.rotation,page.inkStrength);
   return page.finished;
 }
 
@@ -31,11 +31,11 @@ function scanPreview(page) {
   const source = page.source;
   const scale = Math.min(1, 1280/Math.max(source.width,source.height));
   if (scale === 1 || state.detail) return rendered(page);
-  const key = [page.points,page.mids,page.autoCrop,page.fineAngle,page.rotation,page.filter];
+  const key = [page.points,page.mids,page.autoCrop,page.fineAngle,page.rotation,page.filter,page.inkStrength];
   if (page.preview?.key.every((value,index)=>value===key[index])) return page.preview.image;
   page.previewSource ??= copyImage(source,source.width,source.height,1280);
   const corrected = Scan.deskew(Scan.straighten(page.previewSource,page.points,page.mids,page.autoCrop ? .005 : 0),page.fineAngle);
-  const image = Scan.finish(corrected,page.filter,page.rotation);
+  const image = Scan.finish(corrected,page.filter,page.rotation,page.inkStrength);
   page.preview = {key,image};
   return image;
 }
@@ -135,6 +135,7 @@ function paintCrop(page, index) {
     const handle = $('handles').children[i];
     handle.style.left = x*100 + '%';
     handle.style.top = y*100 + '%';
+    if (i >= 4) handle.classList.toggle('pinned',Boolean(page.pinned?.[i-4]));
   });
   if (index === undefined) return;
   const lens = $('crop-lens'), ctx = lens.getContext('2d');
@@ -282,11 +283,14 @@ async function importFiles(files) {
   } finally { setBusy(false); }
 }
 
-const cropSnapshot = page => ({points:page.points,mids:page.mids,autoCrop:page.autoCrop});
+const cropSnapshot = page => ({points:page.points,mids:page.mids,autoCrop:page.autoCrop,pinned:page.pinned});
 function syncCropTools(page) {
   $('undo-crop').disabled = !page.cropHistory?.length;
   $('cancel-crop').hidden = !page.cropBefore;
   $('curve-crop').setAttribute('aria-pressed',String(Boolean(page.showCurves)));
+  $('crop-hint').textContent = page.showCurves
+    ? 'Drag a square onto the curved edge. It stays there when you move a corner.'
+    : 'Drag the four corners onto the paper. A close-up appears while you drag.';
   for (const handle of $('handles').querySelectorAll('.mid')) handle.hidden = !page.showCurves;
 }
 
@@ -297,11 +301,12 @@ function rememberCrop(page) {
   $('undo-crop').disabled = false;
 }
 
-function setPoints(page, points, mids = Scan.edgeMidpoints(points), autoCrop = false) {
+function setPoints(page, points, mids = Scan.edgeMidpoints(points), autoCrop = false, pinned = []) {
   if (!Scan.valid(points)) return;
   page.points = points;
   page.autoCrop = autoCrop;
   page.mids = mids;
+  page.pinned = pinned;
   page.straight = page.finished = null;
 }
 
@@ -320,20 +325,26 @@ function setPoints(page, points, mids = Scan.edgeMidpoints(points), autoCrop = f
       points[index] = position;
       if (!Scan.valid(points)) return;
       const oldNeutral = Scan.edgeMidpoints(page.points);
-      const mids = Scan.edgeMidpoints(points).map((pair, side) =>
+      const newNeutral = Scan.edgeMidpoints(points);
+      const {width,height} = page.source;
+      const distance = (a,b)=>Math.hypot((a[0]-b[0])*width,(a[1]-b[1])*height);
+      if (page.pinned?.some((pinned,side)=>pinned &&
+        distance(page.mids[side],newNeutral[side]) > .3*distance(points[side],points[(side+1)%4]))) return;
+      const mids = newNeutral.map((pair, side) => page.pinned?.[side] ? page.mids[side] :
         pair.map((value, axis) => Scan.clamp(value + page.mids[side][axis] - oldNeutral[side][axis], 0, 1)));
-      setPoints(page, points, mids);
+      setPoints(page, points, mids, false, page.pinned);
     } else {
       const mids = page.mids.slice();
       const side = index - 4, neutral = Scan.edgeMidpoints(page.points)[side];
       const [ax,ay] = page.points[side], [bx,by] = page.points[(side+1)%4];
-      // Constrain the handle to the edge normal to keep the warp well conditioned.
       const w = page.source.width, h = page.source.height;
-      const nx = (ay-by)*h, ny = (bx-ax)*w;
-      const length = Math.hypot(nx,ny);
-      const distance = Scan.clamp(((position[0]-neutral[0])*w*nx+(position[1]-neutral[1])*h*ny)/length, -length*.2, length*.2);
-      mids[side] = [Scan.clamp(neutral[0]+distance*nx/length/w,0,1), Scan.clamp(neutral[1]+distance*ny/length/h,0,1)];
-      setPoints(page, page.points, mids);
+      const distance = Math.hypot((position[0]-neutral[0])*w,(position[1]-neutral[1])*h);
+      const limit = Math.hypot((bx-ax)*w,(by-ay)*h)*.2;
+      const scale = distance>limit ? limit/distance : 1;
+      mids[side] = neutral.map((value,axis)=>value+(position[axis]-value)*scale);
+      const pinned = [...(page.pinned ?? [])];
+      pinned[side] = true;
+      setPoints(page, page.points, mids,false,pinned);
     }
   }
 
@@ -446,14 +457,14 @@ $('curve-crop').addEventListener('click',()=>{
 $('undo-crop').addEventListener('click',()=>{
   const page = state.selected, prior = page.cropHistory?.pop();
   if (!prior) return;
-  setPoints(page,prior.points,prior.mids,prior.autoCrop);
+  setPoints(page,prior.points,prior.mids,prior.autoCrop,prior.pinned);
   syncCropTools(page);
   paintCrop(page);
 });
 $('cancel-crop').addEventListener('click',()=>{
   const page = state.selected, prior = page.cropBefore;
   if (!prior) return;
-  setPoints(page,prior.points,prior.mids,prior.autoCrop);
+  setPoints(page,prior.points,prior.mids,prior.autoCrop,prior.pinned);
   page.cropBefore = null;
   page.cropHistory = [];
   page.cropping = false;
@@ -493,6 +504,8 @@ function syncMode() {
   $('mode-scan').setAttribute('aria-pressed', String(!editing));
   $('mode-edit').setAttribute('aria-pressed', String(editing));
   $('scan-settings').hidden = editing;
+  $('ink-strength').value = state.selected?.inkStrength ?? 'normal';
+  $('ink-strength').disabled = !['clean','bw'].includes(state.selected?.filter);
   $('rebuild-controls').hidden = !editing;
   const fine = $('fine-rotate');
   fine.value = state.selected?.fineAngle ?? 0;
@@ -513,6 +526,11 @@ $('fine-rotate').addEventListener('change',event=>{
   page.fineAngle=Scan.clamp(event.target.valueAsNumber || 0,-8,8);
   event.target.value=page.fineAngle;
   page.straight=page.finished=null;
+  paint();
+});
+$('ink-strength').addEventListener('change',event=>{
+  state.selected.inkStrength = event.target.value;
+  state.selected.finished = null;
   paint();
 });
 window.addEventListener('resize',paint);

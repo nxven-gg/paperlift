@@ -52,12 +52,13 @@
         </div>
         <div id="viewbar" hidden><span id="resolution"></span><button id="zoom" aria-pressed="false">Inspect detail</button></div>
         <div id="edit-controls" class="edit-controls" hidden>
-          <div id="crop-controls"><p class="helper">Drag the four corners onto the paper. A close-up appears while you drag.</p><div class="buttons"><button class="primary" id="apply">Apply crop</button><button id="detect">Auto crop</button><button id="undo-crop" disabled>Undo</button><button id="cancel-crop" hidden>Cancel</button></div><div class="buttons crop-options"><button id="curve-crop" aria-pressed="false">Curved edges</button><button id="full">Use full photo</button></div></div>
+          <div id="crop-controls"><p class="helper" id="crop-hint">Drag the four corners onto the paper. A close-up appears while you drag.</p><div class="buttons"><button class="primary" id="apply">Apply crop</button><button id="detect">Auto crop</button><button id="undo-crop" disabled>Undo</button><button id="cancel-crop" hidden>Cancel</button></div><div class="buttons crop-options"><button id="curve-crop" aria-pressed="false">Curved edges</button><button id="full">Use full photo</button></div></div>
           <div id="scan-controls" hidden>
             <div class="mode-tabs" role="group" aria-label="Workspace mode"><button id="mode-scan" aria-pressed="true">Scan settings</button><button id="mode-edit" aria-pressed="false">Edit &amp; sign</button></div>
             <div class="control-row" id="scan-settings"><div class="buttons filters" role="group" aria-label="Scan appearance"><button data-filter="color">Original color</button><button data-filter="clean">Clean</button><button data-filter="gray">Gray</button><button data-filter="bw">B&amp;W</button></div>
               <div class="buttons"><button id="recrop">Adjust edges</button><button id="rotate">Rotate 90°</button></div>
-              <label class="fine-rotation">Fine rotate <input id="fine-rotate" type="number" min="-8" max="8" step="0.1" value="0">°</label></div>
+              <label class="fine-rotation">Fine rotate <input id="fine-rotate" type="number" min="-8" max="8" step="0.1" value="0">°</label>
+              <label class="ink-setting">Ink <select id="ink-strength"><option value="soft">Soft</option><option value="normal">Normal</option><option value="strong">Stronger</option></select></label></div>
             <div id="annotation-tools" aria-label="PDF editing tools"></div>
             <div id="rebuild-controls" hidden><button id="rebuild">Rebuild searchable PDF</button></div>
           </div>
