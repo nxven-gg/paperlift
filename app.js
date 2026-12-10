@@ -389,6 +389,8 @@ window.addEventListener('resize',paint);
 
 const dialog = $('camera-dialog'), video = $('video');
 let stopFocusGuide;
+let cameraCapture;
+let cameraFallback = 'capture';
 function releaseCamera() {
   stopFocusGuide?.();
   stopFocusGuide = null;
@@ -397,8 +399,10 @@ function releaseCamera() {
   state.stream = video.srcObject = null;
   $('take').disabled = true;
 }
-async function camera() {
-  if (!navigator.mediaDevices?.getUserMedia) { $('capture').click(); return; }
+async function camera(onCapture, fallback = 'capture') {
+  cameraCapture = onCapture;
+  cameraFallback = fallback;
+  if (!navigator.mediaDevices?.getUserMedia) { $(fallback).click(); return; }
   const attempt = ++state.cameraAttempt;
   dialog.showModal();
   $('camera-status').textContent = 'Waiting for camera access…';
@@ -439,14 +443,14 @@ async function camera() {
     }
   }
 }
-for (const id of ['camera','more-camera']) $(id).addEventListener('click',camera);
+for (const id of ['camera','more-camera']) $(id).addEventListener('click',()=>camera());
 function closeCamera() {
   releaseCamera();
   dialog.close();
 }
 dialog.addEventListener('cancel',releaseCamera);
 $('close-camera').addEventListener('click',closeCamera);
-$('native-camera').addEventListener('click',() => { closeCamera(); $('capture').click(); });
+$('native-camera').addEventListener('click',() => { closeCamera(); $(cameraFallback).click(); });
 $('take').addEventListener('click', async () => {
   if ($('take').disabled || state.busy) return;
   let source;
@@ -460,7 +464,9 @@ $('take').addEventListener('click', async () => {
     $('camera-status').textContent = 'No camera frame yet. Try again or open the device camera.';
     return;
   }
+  const receivePhoto = cameraCapture;
   closeCamera();
+  if (receivePhoto) { receivePhoto(source); return; }
   setBusy(true);
   status('Photo taken. Straightening page…');
   try {
@@ -606,6 +612,7 @@ PaperShare.mount({
 });
 PhoneCapture.mount({
   loadImage,
+  openCamera: receivePhoto => camera(receivePhoto,'phone-native'),
   receive: pages => {
     state.mode = 'scan';
     append(pages.map(({image,name}) => newPage(image,name)));

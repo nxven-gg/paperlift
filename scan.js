@@ -145,7 +145,60 @@ const Scan = (() => {
 
   function trace(source,points) {
     const frame = preview(source);
+    if (frame.leaf === points) return edgeMidpoints(points);
     return traceEdges(frame,points,frame.polarity).midpoints;
+  }
+
+  // Find an oblique notebook gutter from repeated rules ending on both sides
+  // of a narrow blank strip. Only isolate a leaf when it clearly dominates.
+  function notebookLeaf(source, points) {
+    const scale = Math.min(1,480/Math.max(source.width,source.height));
+    const thumb = canvas(Math.max(1,Math.round(source.width*scale)),Math.max(1,Math.round(source.height*scale)));
+    pixels(thumb).drawImage(source,0,0,thumb.width,thumb.height);
+    const {width:w,height:h,light} = preview(straighten(thumb,points));
+    if (w<150 || h<180) return null;
+    const stride=w+1, prefix=new Uint16Array(stride*h);
+    for (let y=0; y<h; y++) {
+      for (let x=0; x<w; x++) prefix[y*stride+x+1]=prefix[y*stride+x]+(light[y*w+x]<210);
+    }
+    const gap=Math.max(2,Math.round(w*.012)), band=Math.round(w*.062);
+    let best=null, bestScore=0;
+    for (const side of [-1,1]) {
+      for (let offset=.16; offset<=.33; offset+=.008) {
+        const middle=side<0 ? offset : 1-offset;
+        for (let tilt=-.18; tilt<=.18; tilt+=.014) {
+          let left=0, right=0, blankInk=0, sections=0;
+          for (let section=0; section<4; section++) {
+            let leftRules=0, rightRules=0;
+            const start=Math.floor(h*(.18+section*.17)), end=Math.floor(h*(.35+section*.17));
+            for (let y=start; y<end; y++) {
+              const x=Math.round(w*(middle+tilt*(y/h-.5)));
+              if (x<gap+band || x+gap+band>w) continue;
+              const at=y*stride+x;
+              const darkLeft=prefix[at-gap]-prefix[at-gap-band];
+              const darkRight=prefix[at+gap+band]-prefix[at+gap];
+              leftRules+=darkLeft>=band*.29;
+              rightRules+=darkRight>=band*.29;
+              blankInk+=prefix[at+gap]-prefix[at-gap];
+            }
+            left+=leftRules;
+            right+=rightRules;
+            sections+=leftRules>=2 && rightRules>=2;
+          }
+          const blankRatio=blankInk/(h*.68*2*gap);
+          const score=Math.min(left,right)-blankRatio*h*1.3;
+          if (sections<3 || Math.min(left,right)<11 || blankRatio>.021 || score<=bestScore) continue;
+          bestScore=score;
+          best={side,middle,tilt};
+        }
+      }
+    }
+    if (!best) return null;
+    const {side,middle,tilt}=best, inset=-side*.005;
+    const top=middle-tilt*.5+inset, bottom=middle+tilt*.5+inset;
+    const matrix=projection(points);
+    const leaf=side>0 ? [[0,0],[top,0],[bottom,1],[0,1]] : [[top,0],[1,0],[1,1],[bottom,1]];
+    return leaf.map(([x,y])=>projectedPoint(matrix,x,y));
   }
 
   function detect(source) {
@@ -194,7 +247,9 @@ const Scan = (() => {
         }
       }
     }
-    return winner;
+    const leaf = notebookLeaf(source,winner ?? box());
+    frame.leaf = leaf;
+    return leaf ?? winner;
   }
 
 

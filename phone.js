@@ -34,7 +34,7 @@ const PhoneCapture = (() => {
     }
   }
 
-  function mount({loadImage, receive}) {
+  function mount({loadImage, receive, openCamera}) {
     const dialog = el('phone-dialog');
     let timer, attempt = 0;
     async function openReceiver() {
@@ -101,10 +101,18 @@ const PhoneCapture = (() => {
     const match = /^#phone=(.+)$/.exec(location.hash);
     if (!match) return;
     el('phone-sender').hidden=false;
+    document.body.append(el('camera-dialog'));
     el('studio').hidden=true;
     el('open-project').hidden=true;
     const added = [];
     let busy = false;
+    function queueImage(image) {
+      if (added.length >= 16) return false;
+      const thumb = Scan.canvas(110,Math.max(1,Math.round(110*image.height/image.width)));
+      thumb.getContext('2d').drawImage(image,0,0,thumb.width,thumb.height);
+      added.push({thumb,image});
+      return true;
+    }
     function update() {
       el('phone-take').disabled = el('phone-photos').disabled = busy;
       el('phone-send').disabled=busy || !added.length;
@@ -126,10 +134,7 @@ const PhoneCapture = (() => {
       for (const file of files) {
         try {
           if (added.length===16) { failed++; continue; }
-          const image = await loadImage(file);
-          const thumb = Scan.canvas(110,Math.max(1,Math.round(110*image.height/image.width)));
-          thumb.getContext('2d').drawImage(image,0,0,thumb.width,thumb.height);
-          added.push({thumb,image});
+          queueImage(await loadImage(file));
         } catch { failed++; }
       }
       busy=false;
@@ -137,8 +142,13 @@ const PhoneCapture = (() => {
       report('phone-send-status',added.length+' ready to send.'+(failed?' Some photos could not be added. Up to 16 photos per batch.':''));
     }
     pairing(match[1]).then(session=>{
-      for (const [button,input] of [['phone-take','phone-native'],['phone-photos','phone-files']]) {
-        el(button).onclick=()=>el(input).click();
+      el('phone-take').onclick=()=>openCamera(image=>{
+        const queued=queueImage(image);
+        update();
+        report('phone-send-status',queued ? added.length+' ready to send.' : 'Up to 16 photos per batch.');
+      });
+      el('phone-photos').onclick=()=>el('phone-files').click();
+      for (const input of ['phone-native','phone-files']) {
         el(input).onchange=()=>{
           const files=Array.from(el(input).files);
           el(input).value='';

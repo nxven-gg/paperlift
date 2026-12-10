@@ -2,13 +2,13 @@
 
 [Open Scan studio](https://nxven-gg.github.io/paperlift/)
 
-Capture a document with the rear camera or add photos. Paperlift looks for the paper outline, corrects perspective, and follows bowed edges. Choose **Adjust edges** to move the four corners and four edge handles by hand. **Inspect detail** shows the scan at source-pixel scale on high-density displays.
+Capture a document with the rear camera or add photos. Paperlift looks for the paper outline, corrects perspective, and follows bowed edges. When a ruled notebook spread has a clear gutter and one page dominates the frame, Paperlift can exclude the facing page. Choose **Adjust edges** to move the four corners and four edge handles by hand. **Inspect detail** shows the scan at source-pixel scale on high-density displays.
 
 ## Capture and export
 
 Choose one paper size and orientation for the entire export. Paperlift centers pages at their original proportions. You can also import an existing PDF as scanned pages. In **Edit & sign**, choose **Rebuild searchable PDF** to retain the visible page and add selectable text with local OCR. OCR uses the English model and works best with clear Latin-script text. Imported PDF forms and existing text become part of the page image. Fields added in Paperlift remain fillable.
 
-Choose **Scan with phone** on the computer and scan the QR with your phone camera. Open the link, capture or choose several photos, then choose **Send to computer**. Keep the pairing window open while the photos arrive. Pairing lasts 15 minutes. Paperlift uses the same temporary encrypted relay as short links and applies scan cleanup after the photos reach the computer.
+Choose **Scan with phone** on the computer and scan the QR with your phone camera. Open the link, capture or choose several photos, then choose **Send to computer**. The QR capture screen uses the same tap-to-capture camera as the main workspace. Keep the pairing window open while the photos arrive. Pairing lasts 15 minutes. Paperlift uses the same temporary encrypted relay as short links and applies scan cleanup after the photos reach the computer.
 
 Paperlift captures the displayed camera frame as soon as you tap **Take photo**, then straightens it. The focus guide samples detail in the live preview. For a full-resolution still, open the device camera or import its original photo. Processing retains up to 14 megapixels and a 4,608-pixel long edge per page. Clean, grayscale, and black-and-white modes help with different originals.
 
