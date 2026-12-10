@@ -247,9 +247,54 @@ const Scan = (() => {
         }
       }
     }
-    const leaf = notebookLeaf(source,winner ?? box());
+    if (winner) winner = recoverClippedCorner(frame,winner);
+    let leaf = notebookLeaf(source,winner ?? box());
+    if (winner) {
+      // A shadow can break a notebook page into separate connected regions.
+      // Check the whole frame when the segmented crop is unusually tight.
+      const area = (cross(winner[0],winner[1],winner[2])+cross(winner[0],winner[2],winner[3]))*.5;
+      if (area < .74) {
+        const fullLeaf = notebookLeaf(source,box());
+        if (fullLeaf && fullLeaf.some(([x,y]) =>
+          winner.some((point,index)=>cross(point,winner[(index+1)%4],[x,y])<-.055))) leaf = fullLeaf;
+      }
+    }
     frame.leaf = leaf;
     return leaf ?? winner;
+  }
+
+  function recoverClippedCorner(frame, points) {
+    const {width,height,light} = frame;
+    const area = (a,b,c,d) => (cross(a,b,c)+cross(a,c,d))*.5;
+    const currentArea = area(...points);
+    let result = points, strongest = 0;
+    for (let i=0; i<4; i++) {
+      const adjacent = points[(i+1)%4], opposite = points[(i+2)%4], other = points[(i+3)%4];
+      const corner = adjacent.map((coordinate,axis)=>clamp(coordinate+other[axis]-opposite[axis],0,1));
+      const candidate = points.slice();
+      candidate[i] = corner;
+      const addedArea = area(...candidate)-currentArea;
+      if (addedArea<.055 || addedArea>.19 || !valid(candidate)) continue;
+      let rows = 0, bright = 0, total = 0;
+      for (let y=2; y<height-2; y++) {
+        let strokes = 0;
+        for (let x=2; x<width-2; x++) {
+          const pixel = [x/width,y/height];
+          if (candidate.some((p,j)=>cross(p,candidate[(j+1)%4],pixel)<.006)) continue;
+          if (points.every((p,j)=>cross(p,points[(j+1)%4],pixel)>=-.009)) continue;
+          const at = y*width+x, level = light[at];
+          total++;
+          bright += level>=112;
+          if ((light[at-2*width]+light[at+2*width])/2-level>18 && level<190) strokes++;
+        }
+        if (strokes>=width*.025) rows++;
+      }
+      if (rows>=7 && bright>total*.68 && rows>strongest) {
+        result = candidate;
+        strongest = rows;
+      }
+    }
+    return result;
   }
 
 

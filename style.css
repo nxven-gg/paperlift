@@ -90,6 +90,16 @@ figcaption { padding-top: 13px; text-align: center; color: #dcebdc; font-size: .
 .editor.detail { display: block; max-height: min(67vh, 620px); }
 .canvas-wrap { position: relative; flex: 0 0 auto; margin: auto; }
 .canvas-wrap canvas { display: block; box-shadow: 0 4px 14px #091f154d; }
+#crop-overlay { position:absolute; inset:0; width:100%; height:100%; box-shadow:none; pointer-events:none; }
+.editor:has(#crop-overlay:not([hidden])) { position:relative; padding:24px; }
+#crop-lens { position:absolute; z-index:2; top:8px; left:8px; width:110px; height:110px; border:2px solid #d6ff89; border-radius:12px; box-shadow:0 4px 16px #091f1599; pointer-events:none; }
+#crop-lens.right { left:auto; right:8px; }
+#crop-lens.bottom { top:auto; bottom:8px; }
+#handles .handle { width:46px; height:46px; border:0; background:transparent; }
+#handles .handle::after { inset:9px; border:2px solid #254e39; border-radius:50%; background:#d6ff89; pointer-events:none; }
+#handles .handle.mid::after { inset:13px; border-radius:5px; background:white; }
+.crop-options { margin-top:8px; }
+#curve-crop[aria-pressed="true"] { background:#e6f1e5; border-color:var(--green); }
 .handle { position: absolute; transform: translate(-50%,-50%); width: 29px; height: 29px; min-height: 0; border-radius: 50%; border: 2px solid #254e39; background: #d6ff89; padding: 0; touch-action: none; }
 .handle.mid { width: 21px; height: 21px; border-radius: 5px; background: #fff; }
 .handle::after { content: ""; position: absolute; inset: -5px; }

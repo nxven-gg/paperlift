@@ -16,6 +16,7 @@ function newPage(source, name) {
   page.cropping = !detected;
   page.autoCrop = Boolean(detected);
   if (detected) page.mids = Scan.trace(source, detected);
+  page.detectedCrop = detected ? {points:detected,mids:page.mids} : null;
   return page;
 }
 
@@ -26,9 +27,22 @@ function rendered(page) {
   return page.finished;
 }
 
+function scanPreview(page) {
+  const source = page.source;
+  const scale = Math.min(1, 1280/Math.max(source.width,source.height));
+  if (scale === 1 || state.detail) return rendered(page);
+  const key = [page.points,page.mids,page.autoCrop,page.fineAngle,page.rotation,page.filter];
+  if (page.preview?.key.every((value,index)=>value===key[index])) return page.preview.image;
+  page.previewSource ??= copyImage(source,source.width,source.height,1280);
+  const corrected = Scan.deskew(Scan.straighten(page.previewSource,page.points,page.mids,page.autoCrop ? .005 : 0),page.fineAngle);
+  const image = Scan.finish(corrected,page.filter,page.rotation);
+  page.preview = {key,image};
+  return image;
+}
+
 // Keep only the visible page's full-resolution processing buffers between actions.
 function releaseBuffers(page) {
-  if (page && page !== state.selected) page.straight = page.finished = null;
+  if (page && page !== state.selected) page.straight = page.finished = page.preview = page.previewSource = null;
 }
 
 function setBusy(busy) {
@@ -55,6 +69,9 @@ function showPage(page) {
   $('crop-controls').hidden = !page?.cropping;
   $('scan-controls').hidden = !page || page.cropping;
   $('handles').hidden = !page?.cropping;
+  $('crop-overlay').hidden = !page?.cropping;
+  $('crop-lens').hidden = true;
+  if (page?.cropping) syncCropTools(page);
   syncMode();
   if (page) {
     for (const button of document.querySelectorAll('[data-filter]')) button.setAttribute('aria-pressed', String(button.dataset.filter === page.filter));
@@ -66,11 +83,11 @@ function showPage(page) {
 function paint() {
   const page = state.selected;
   if (!page) return;
-  const image = page.cropping ? page.source : rendered(page);
+  const image = page.cropping ? page.source : scanPreview(page);
   const stage = $('editor');
   const dpi = Math.min(3, window.devicePixelRatio || 1);
   const maxHeight = Math.max(265, Math.min(620, window.innerHeight * .63));
-  const fit = Math.min(1, maxHeight / image.height, Math.max(1, stage.clientWidth - 32) / image.width);
+  const fit = Math.min(1, maxHeight / image.height, Math.max(1, stage.clientWidth - (page.cropping ? 48 : 32)) / image.width);
   // Detail mode shows a source pixel at least once per device pixel.
   const scale = state.detail ? Math.max(fit, 1 / dpi) : fit;
   const cssWidth = Math.max(1, Math.round(image.width * scale)), cssHeight = Math.max(1, Math.round(image.height * scale));
@@ -78,7 +95,7 @@ function paint() {
   stage.classList.toggle('detail', state.detail);
   $('zoom').textContent = state.detail ? 'Fit page' : 'Inspect detail';
   $('zoom').setAttribute('aria-pressed', String(state.detail));
-  $('resolution').textContent = image.width.toLocaleString() + ' × ' + image.height.toLocaleString() + ' px';
+  $('resolution').textContent = page.preview?.image === image ? 'Fast preview' : image.width.toLocaleString() + ' × ' + image.height.toLocaleString() + ' px';
   if (view.width !== width || view.height !== height) { view.width = width; view.height = height; }
   view.style.width = cssWidth + 'px';
   view.style.height = cssHeight + 'px';
@@ -86,7 +103,15 @@ function paint() {
   context.imageSmoothingQuality = 'high';
   context.drawImage(image, 0, 0, width, height);
   if (!page.cropping) { PaperEditor.draw(context, page); return; }
+  const overlay = $('crop-overlay');
+  if (overlay.width !== width || overlay.height !== height) { overlay.width = width; overlay.height = height; }
+  paintCrop(page);
+}
 
+function paintCrop(page, index) {
+  const overlay = $('crop-overlay');
+  const {width,height} = overlay, context = overlay.getContext('2d');
+  context.clearRect(0,0,width,height);
   function outline() {
     context.moveTo(page.points[0][0]*width, page.points[0][1]*height);
     page.points.forEach(([x,y], i) => {
@@ -103,7 +128,7 @@ function paint() {
   context.fill('evenodd');
   context.beginPath();
   outline();
-  context.lineWidth = 2*dpi;
+  context.lineWidth = Math.min(3,window.devicePixelRatio || 1)*2;
   context.strokeStyle = '#d9ff87';
   context.stroke();
   [...page.points, ...page.mids].forEach(([x,y], i) => {
@@ -111,6 +136,32 @@ function paint() {
     handle.style.left = x*100 + '%';
     handle.style.top = y*100 + '%';
   });
+  if (index === undefined) return;
+  const lens = $('crop-lens'), ctx = lens.getContext('2d');
+  const [x,y] = [...page.points,...page.mids][index];
+  const source = page.source, size = Math.min(source.width,source.height)*.105;
+  const ratio = lens.width/size, center = lens.width/2;
+  lens.classList.toggle('right',x<.5);
+  lens.classList.toggle('bottom',y<.5);
+  lens.hidden = false;
+  ctx.fillStyle = '#273c35';
+  ctx.fillRect(0,0,lens.width,lens.height);
+  // Keep the crosshair on the selected point even when it is at the image boundary.
+  const left = x*source.width - size/2, top = y*source.height - size/2;
+  const sx = Math.max(0,left), sy = Math.max(0,top);
+  const sw = Math.min(source.width,left+size)-sx, sh = Math.min(source.height,top+size)-sy;
+  if (sw>0 && sh>0) ctx.drawImage(source,sx,sy,sw,sh,(sx-left)*ratio,(sy-top)*ratio,sw*ratio,sh*ratio);
+  ctx.strokeStyle = '#234a38';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(center-18,center);
+  ctx.lineTo(center+18,center);
+  ctx.moveTo(center,center-18);
+  ctx.lineTo(center,center+18);
+  ctx.stroke();
+  ctx.strokeStyle = '#d9ff87';
+  ctx.lineWidth = 2;
+  ctx.stroke();
 }
 
 function updatePages() {
@@ -156,9 +207,9 @@ function updatePages() {
   });
 }
 
-function copyImage(image, width, height) {
+function copyImage(image, width, height, maxSide = 4608) {
   if (!width || !height) throw new Error('The image is empty.');
-  const scale = Math.min(1, 4608 / Math.max(width,height), Math.sqrt(14_000_000 / (width*height)));
+  const scale = Math.min(1,maxSide/Math.max(width,height),Math.sqrt(14_000_000/(width*height)));
   const surface = Scan.canvas(Math.max(1,Math.round(width*scale)),Math.max(1,Math.round(height*scale)));
   const ctx = Scan.pixels(surface);
   ctx.fillStyle = '#fff';
@@ -231,13 +282,27 @@ async function importFiles(files) {
   } finally { setBusy(false); }
 }
 
-function setPoints(page, points, mids = Scan.edgeMidpoints(points)) {
+const cropSnapshot = page => ({points:page.points,mids:page.mids,autoCrop:page.autoCrop});
+function syncCropTools(page) {
+  $('undo-crop').disabled = !page.cropHistory?.length;
+  $('cancel-crop').hidden = !page.cropBefore;
+  $('curve-crop').setAttribute('aria-pressed',String(Boolean(page.showCurves)));
+  for (const handle of $('handles').querySelectorAll('.mid')) handle.hidden = !page.showCurves;
+}
+
+function rememberCrop(page) {
+  page.cropHistory ??= [];
+  page.cropHistory.push(cropSnapshot(page));
+  if (page.cropHistory.length > 20) page.cropHistory.shift();
+  $('undo-crop').disabled = false;
+}
+
+function setPoints(page, points, mids = Scan.edgeMidpoints(points), autoCrop = false) {
   if (!Scan.valid(points)) return;
   page.points = points;
-  page.autoCrop = false;
+  page.autoCrop = autoCrop;
   page.mids = mids;
   page.straight = page.finished = null;
-  paint();
 }
 
 [...labels.map(label => label + ' corner'), 'Top edge', 'Right edge', 'Bottom edge', 'Left edge'].forEach((label, index) => {
@@ -245,7 +310,7 @@ function setPoints(page, points, mids = Scan.edgeMidpoints(points)) {
   handle.className = index < 4 ? 'handle' : 'handle mid';
   handle.setAttribute('aria-label', `${label} crop handle. Use arrow keys to move.`);
   $('handles').append(handle);
-  let drag = null;
+  let drag = null, rect, offset, pending, frame = 0, dragPage;
   function move(x, y) {
     const page = state.selected;
     if (!page?.cropping) return;
@@ -273,23 +338,45 @@ function setPoints(page, points, mids = Scan.edgeMidpoints(points)) {
   }
 
   handle.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || drag !== null) return;
+    if (event.button !== 0 || drag !== null || !state.selected?.cropping) return;
+    event.preventDefault();
     drag = event.pointerId;
+    dragPage = state.selected;
+    rect = view.getBoundingClientRect();
+    const [x,y] = [...dragPage.points,...dragPage.mids][index];
+    offset = [x-(event.clientX-rect.left)/rect.width,y-(event.clientY-rect.top)/rect.height];
+    pending = null;
+    rememberCrop(dragPage);
     handle.setPointerCapture(drag);
+    paintCrop(dragPage,index);
   });
+  function flush() {
+    frame = 0;
+    if (!pending || state.selected !== dragPage || !dragPage.cropping) return;
+    move(...pending);
+    pending = null;
+    paintCrop(dragPage,index);
+  }
   handle.addEventListener('pointermove', event => {
     if (event.pointerId !== drag) return;
-    const rect = view.getBoundingClientRect();
-    move((event.clientX-rect.left)/rect.width,(event.clientY-rect.top)/rect.height);
+    pending = [(event.clientX-rect.left)/rect.width+offset[0],(event.clientY-rect.top)/rect.height+offset[1]];
+    if (!frame) frame = requestAnimationFrame(flush);
   });
-  handle.addEventListener('lostpointercapture', () => { drag = null; });
+  handle.addEventListener('lostpointercapture', () => {
+    if (frame) cancelAnimationFrame(frame);
+    flush();
+    $('crop-lens').hidden = true;
+    drag = dragPage = null;
+  });
   handle.addEventListener('keydown', event => {
     const steps = {ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]};
     const offset = steps[event.key];
     if (!offset || !state.selected) return;
     event.preventDefault();
     const [x,y] = [...state.selected.points, ...state.selected.mids][index], step = event.shiftKey ? .03 : .008;
+    rememberCrop(state.selected);
     move(x+offset[0]*step,y+offset[1]*step);
+    paintCrop(state.selected);
   });
 });
 
@@ -331,21 +418,64 @@ $('zoom').addEventListener('click', () => { state.detail = !state.detail; paint(
 
 $('detect').addEventListener('click', () => {
   const page = state.selected;
-  const points = Scan.detect(page.source);
-  if (points) { setPoints(page, points, Scan.trace(page.source, points)); status('Page edges detected.'); }
-  else status('Automatic detection could not find the page. Drag the four corners to adjust the crop.');
+  if (page.detectedCrop === undefined) {
+    const points = Scan.detect(page.source);
+    page.detectedCrop = points ? {points,mids:Scan.trace(page.source,points)} : null;
+  }
+  if (!page.detectedCrop) {
+    status('Auto crop could not find the page. Drag the corners to set the crop.');
+    return;
+  }
+  rememberCrop(page);
+  setPoints(page,page.detectedCrop.points,page.detectedCrop.mids,true);
+  paintCrop(page);
+  status('Page edges detected.');
 });
-$('full').addEventListener('click', () => { setPoints(state.selected,Scan.box()); status('Using the full image.'); });
+$('full').addEventListener('click', () => {
+  const page = state.selected;
+  rememberCrop(page);
+  setPoints(page,Scan.box());
+  paintCrop(page);
+  status('Using the full photo.');
+});
+$('curve-crop').addEventListener('click',()=>{
+  const page = state.selected;
+  page.showCurves = !page.showCurves;
+  syncCropTools(page);
+});
+$('undo-crop').addEventListener('click',()=>{
+  const page = state.selected, prior = page.cropHistory?.pop();
+  if (!prior) return;
+  setPoints(page,prior.points,prior.mids,prior.autoCrop);
+  syncCropTools(page);
+  paintCrop(page);
+});
+$('cancel-crop').addEventListener('click',()=>{
+  const page = state.selected, prior = page.cropBefore;
+  if (!prior) return;
+  setPoints(page,prior.points,prior.mids,prior.autoCrop);
+  page.cropBefore = null;
+  page.cropHistory = [];
+  page.cropping = false;
+  showPage(page);
+  $('recrop').focus({preventScroll:true});
+});
 $('apply').addEventListener('click', () => {
-  state.selected.cropping = false;
-  showPage(state.selected);
+  const page = state.selected;
+  page.cropBefore = null;
+  page.cropHistory = [];
+  page.cropping = false;
+  showPage(page);
   status('Crop applied.');
-  $('recrop').focus();
+  $('recrop').focus({preventScroll:true});
 });
 $('recrop').addEventListener('click', () => {
-  state.selected.cropping = true;
-  showPage(state.selected);
-  $('handles').firstElementChild.focus();
+  const page = state.selected;
+  page.cropBefore = cropSnapshot(page);
+  page.cropping = true;
+  showPage(page);
+  $('editor').scrollIntoView({block:'nearest'});
+  $('handles').firstElementChild.focus({preventScroll:true});
 });
 for (const button of document.querySelectorAll('[data-filter]')) button.addEventListener('click', () => {
   state.selected.filter = button.dataset.filter;

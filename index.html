@@ -46,12 +46,13 @@
             </div>
           </div>
           <div id="editor" class="editor" hidden>
-            <div class="canvas-wrap" id="canvas-wrap"><canvas id="view" aria-label="Document preview"></canvas><div id="handles"></div></div>
+            <div class="canvas-wrap" id="canvas-wrap"><canvas id="view" aria-label="Document preview"></canvas><canvas id="crop-overlay" aria-hidden="true" hidden></canvas><div id="handles"></div></div>
+            <canvas id="crop-lens" width="220" height="220" aria-hidden="true" hidden></canvas>
           </div>
         </div>
         <div id="viewbar" hidden><span id="resolution"></span><button id="zoom" aria-pressed="false">Inspect detail</button></div>
         <div id="edit-controls" class="edit-controls" hidden>
-          <div id="crop-controls"><p class="helper">Move the corners to the page edges. Move the small handles to follow curved paper.</p><div class="buttons"><button class="primary" id="apply">Apply crop</button><button id="detect">Find edges</button><button id="full">Full image</button></div></div>
+          <div id="crop-controls"><p class="helper">Drag the four corners onto the paper. A close-up appears while you drag.</p><div class="buttons"><button class="primary" id="apply">Apply crop</button><button id="detect">Auto crop</button><button id="undo-crop" disabled>Undo</button><button id="cancel-crop" hidden>Cancel</button></div><div class="buttons crop-options"><button id="curve-crop" aria-pressed="false">Curved edges</button><button id="full">Use full photo</button></div></div>
           <div id="scan-controls" hidden>
             <div class="mode-tabs" role="group" aria-label="Workspace mode"><button id="mode-scan" aria-pressed="true">Scan settings</button><button id="mode-edit" aria-pressed="false">Edit &amp; sign</button></div>
             <div class="control-row" id="scan-settings"><div class="buttons filters" role="group" aria-label="Scan appearance"><button data-filter="color">Original color</button><button data-filter="clean">Clean</button><button data-filter="gray">Gray</button><button data-filter="bw">B&amp;W</button></div>

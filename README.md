@@ -2,7 +2,7 @@
 
 [Open Scan studio](https://nxven-gg.github.io/paperlift/)
 
-Capture a document with the rear camera or add photos. Paperlift looks for the paper outline, corrects perspective, and follows bowed edges. When a ruled notebook spread has a clear gutter and one page dominates the frame, Paperlift can exclude the facing page. Choose **Adjust edges** to move the four corners and four edge handles by hand. **Inspect detail** shows the scan at source-pixel scale on high-density displays.
+Capture a document with the rear camera or add photos. Paperlift looks for the paper outline, corrects perspective, and follows bowed edges. When a ruled notebook spread has a clear gutter and one page dominates the frame, Paperlift can exclude the facing page. Choose **Adjust edges** to drag a corner with a magnified view. Use **Curved edges** to show the extra edge handles, or **Undo** to revert a move. **Inspect detail** shows the full-resolution scan.
 
 ## Capture and export
 
