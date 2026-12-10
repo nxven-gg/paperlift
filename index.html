@@ -74,12 +74,20 @@
             <label>Paper size <select id="paper-size"><option value="a4">A4</option><option value="a5">A5</option><option value="a3">A3</option><option value="letter">Letter</option><option value="legal">Legal</option></select></label>
             <label>Orientation <select id="paper-orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
           </div>
-          <button id="download" class="primary" disabled>Download PDF</button><button id="share" disabled>Share editable copy</button></div>
+          <button id="download" class="primary" disabled>Export PDF</button><button id="share" disabled>Share editable copy</button></div>
       </aside>
     </div>
     <p id="status" class="status" role="status" aria-live="polite"></p>
     <input id="files" type="file" accept="image/*,application/pdf,.pdf" multiple hidden>
     <input id="capture" type="file" accept="image/*" capture="environment" hidden>
+    <dialog id="pdf-result" aria-labelledby="pdf-result-title">
+      <div class="panel-head"><h2 id="pdf-result-title">PDF ready</h2><form method="dialog"><button>Close</button></form></div>
+      <div class="pdf-result-body">
+        <p id="pdf-result-name"></p>
+        <div class="buttons"><button class="primary" id="save-pdf" autofocus>Download PDF</button><button id="share-pdf" hidden>Share PDF</button></div>
+        <p id="pdf-result-note" role="status"></p>
+      </div>
+    </dialog>
     <dialog id="phone-dialog" aria-labelledby="phone-title">
       <div class="panel-head"><h2 id="phone-title">Scan with your phone</h2><button id="phone-close">Close</button></div>
       <div class="phone-pair">

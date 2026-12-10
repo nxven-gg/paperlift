@@ -482,6 +482,48 @@ $('take').addEventListener('click', async () => {
 
 const paperSizes = {a4:[210,297],a5:[148,210],a3:[297,420],letter:[215.9,279.4],legal:[215.9,355.6]};
 
+const pdfResult = $('pdf-result');
+let pdfFile;
+
+function showPdfResult(blob, filename) {
+  pdfFile = new File([blob],filename,{type:'application/pdf'});
+  $('pdf-result-name').textContent = filename;
+  const canShareFiles = Boolean(navigator.share && navigator.canShare?.({files:[pdfFile]}));
+  $('share-pdf').hidden = !canShareFiles;
+  $('pdf-result-note').textContent = canShareFiles
+    ? 'Choose Share PDF to send the file through WhatsApp or another app on your device.'
+    : 'Download the PDF, then attach it as a document in WhatsApp or another app.';
+  pdfResult.showModal();
+}
+
+pdfResult.addEventListener('close',()=>{ pdfFile = null; });
+$('save-pdf').addEventListener('click',()=>{
+  if (!pdfFile) return;
+  const url = URL.createObjectURL(pdfFile);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = pdfFile.name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),60_000);
+  $('pdf-result-note').textContent = 'Check your browser’s downloads. You can attach the PDF as a document in WhatsApp.';
+});
+$('share-pdf').addEventListener('click',async ()=>{
+  if (!pdfFile) return;
+  const file = pdfFile;
+  $('share-pdf').disabled = true;
+  try {
+    await navigator.share({files:[file]});
+  } catch (error) {
+    if (file === pdfFile && error.name !== 'AbortError') {
+      $('pdf-result-note').textContent = 'File sharing could not open. Download the PDF and attach it as a document in WhatsApp.';
+    }
+  } finally {
+    $('share-pdf').disabled = false;
+  }
+});
+
 async function makeOcrWorker() {
   if (!window.Tesseract) {
     await new Promise((resolve,reject) => {
@@ -530,17 +572,10 @@ async function exportPdf(rebuild = false) {
         return words;
       })
     });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = rebuild ? `${name} - searchable.pdf` : `${name}.pdf`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url),30000);
+    showPdfResult(blob,rebuild ? `${name} - searchable.pdf` : `${name}.pdf`);
     status(rebuild ? (wordCount ? `Searchable PDF ready with ${pages.length} ${pages.length === 1 ? 'page' : 'pages'}.` : 'PDF ready. Text recognition found no text.') : `PDF ready with ${pages.length} ${pages.length === 1 ? 'page' : 'pages'}.`);
   } catch {
-    status(rebuild ? 'Could not rebuild the PDF. Try again or use Download PDF.' : 'Could not create the PDF. Try again.');
+    status(rebuild ? 'Could not rebuild the PDF. Try again or use Export PDF.' : 'Could not create the PDF. Try again.');
   } finally {
     if (worker) await worker.terminate().catch(()=>{});
     pages.forEach(releaseBuffers);

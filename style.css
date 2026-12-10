@@ -104,6 +104,9 @@ figcaption { padding-top: 13px; text-align: center; color: #dcebdc; font-size: .
 .status { min-height: 1.5em; margin-top: 12px; color: var(--muted); font-size: .9rem; }
 dialog { color: var(--ink); width: min(560px, calc(100% - 24px)); max-height: 90dvh; padding: 0; border: 1px solid var(--line); border-radius: 14px; }
 dialog::backdrop { background: #10241cb8; }
+.pdf-result-body { display: grid; gap: 12px; padding: 18px; }
+#pdf-result-name { font-weight: 650; overflow-wrap: anywhere; }
+#pdf-result-note { color: var(--muted); font-size: .9rem; line-height: 1.45; }
 video { display: block; width: 100%; max-height: 54vh; background: #24392f; }
 #camera-status, .camera-buttons { padding: 14px 16px; }
 #focus-guide:not(:empty) { padding: 9px 16px; color: #204737; background: #ecf3e9; font-size: .9rem; }
