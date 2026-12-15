@@ -606,12 +606,30 @@ const Scan = (() => {
     return leaf.map(([x,y])=>projectedPoint(matrix,x,y));
   }
 
+  // A shadow can make a smaller, brighter region score higher than the
+  // sheet. Extend that crop when three sides agree and the fourth edge
+  // of the larger contour has its own sustained paper-to-desk contrast.
+  function enclosingSheet(inner, outer) {
+    let shared = 0, extended = 0;
+    for (let i=0; i<4; i++) {
+      const a=outer[i], b=outer[(i+1)%4];
+      const length=Math.hypot(b[0]-a[0],b[1]-a[1]);
+      const first=cross(a,b,inner[i])/length;
+      const last=cross(a,b,inner[(i+1)%4])/length;
+      if (Math.min(first,last)<-.018) return false;
+      if (Math.max(first,last)<.028) shared++;
+      else if (Math.min(first,last)>.012) extended++;
+    }
+    return shared===3 && extended===1;
+  }
+
   function detect(source) {
     if (transferred.has(source)) return transferred.get(source).points;
     const frame = preview(source), {width,height} = frame;
     if ('detected' in frame) return frame.detected;
     let winner = null, best = 0, edgeCount = 0;
     const candidates = new Set();
+    const complete = [];
     for (const channel of ['neutral','light','paper','inverted']) {
       if (winner && channel==='inverted') break;
       const polarity = channel === 'inverted' ? -1 : 1;
@@ -622,6 +640,8 @@ const Scan = (() => {
       const border=borderTone(values,width,height);
       const thresholds=new Set(channel==='paper' ? [split] : [split,Math.max(4,split-30),Math.min(245,split+18)]);
       if (border>split || polarity<0) thresholds.add(Math.min(249,border+5));
+      // A neutral shadow can sit between the histogram split and the desk.
+      if (channel==='neutral' && border<split) thresholds.add(Math.min(249,border+5));
       if (channel==='paper') {
         thresholds.add(Math.max(30,split-48));
         if (border>145) { thresholds.add(Math.min(249,border+5)); thresholds.add(border+1); }
@@ -663,8 +683,18 @@ const Scan = (() => {
           }
           const support = strengths.reduce((total,value) => total+Math.min(120,value),0)/4;
           const score = (support+14) * Math.sqrt(area);
+          if (polarity===1 && edges.length===4 && Math.min(...strengths)>12) complete.push({points,area});
           if (score > best) { best = score; winner = points; frame.polarity = polarity; edgeCount=edges.length; }
         }
+      }
+    }
+    if (winner && frame.polarity>0) {
+      const originalArea=(cross(winner[0],winner[1],winner[2])+cross(winner[0],winner[2],winner[3]))*.5;
+      const whole = complete.sort((a,b)=>b.area-a.area).find(({points,area})=>
+        area>originalArea*1.06 && enclosingSheet(winner,points));
+      if (whole) {
+        winner=whole.points;
+        edgeCount=4;
       }
     }
     if (winner && edgeCount<4 && frame.polarity>0 && winner.some(([x])=>x<=.025 || x>=.975))

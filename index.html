@@ -67,7 +67,7 @@
                 <button id="camera" data-icon="camera">Use camera</button>
                 <button id="phone-camera" data-icon="smartphone" hidden>Scan with phone</button>
               </div>
-              <div class="under-actions"><span>Or drop images or PDFs here</span><button class="text-button" id="demo">Try a sample</button></div>
+              <div class="under-actions"><span>Or drop images or PDFs here</span><button class="text-button" id="demo">Try a sample</button><button class="text-button" id="live-camera" hidden>Live camera</button></div>
             </div>
           </div>
           <div id="editor" class="editor" hidden>
@@ -131,7 +131,7 @@
         <div class="page-body">
           <p id="no-pages">Your pages will appear here.</p>
           <ol id="pages"></ol>
-          <div class="buttons" id="add-controls" hidden><button id="add" data-icon="plus">Add files</button><button id="more-phone" data-icon="smartphone">Scan with phone</button><button id="more-camera" data-icon="camera">Camera</button></div>
+          <div class="buttons" id="add-controls" hidden><button id="add" data-icon="plus">Add files</button><button id="more-phone" data-icon="smartphone">Scan with phone</button><button id="more-camera" data-icon="camera">Live camera</button></div>
         </div>
         <div class="export"><label for="filename">Document name</label><div class="filename"><input id="filename" value="Paperlift scan" maxlength="100"><span>.pdf</span></div>
           <div class="paper-settings">
@@ -166,7 +166,7 @@
     <input id="capture" type="file" accept="image/*" capture="environment" hidden>
     <dialog id="guide" aria-labelledby="guide-title">
       <div class="panel-head"><h2 id="guide-title">Get a clearer scan</h2><form method="dialog"><button aria-label="Close" data-icon="x"></button></form></div>
-      <div class="guide-language"><small>Paperlift 2026.12.16.6</small><button class="text-button" id="guide-language" lang="ms">Bahasa Melayu</button></div>
+      <div class="guide-language"><small>Paperlift 2026.12.16.7</small><button class="text-button" id="guide-language" lang="ms">Bahasa Melayu</button></div>
       <div class="dialog-body guide-content" id="english-tips">
         <h3 data-icon="camera">Fit the whole page</h3>
         <p>Leave a strip of contrasting background around all four sides. Hold your phone parallel to the paper. For small print, keep <b>HD</b> on when available or choose <b>Device camera</b>. Turn HD off for instant capture. Check the numbers with <b>Zoom</b>.</p>

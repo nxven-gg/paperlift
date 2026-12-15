@@ -167,7 +167,7 @@ footer .icon{width:17px;height:17px}
  #phone-camera,#more-phone{display:none}
  #camera{order:-1;color:white;background:var(--accent);border-color:var(--accent)}
  #upload{background:white;color:var(--ink);border-color:#d6daea;box-shadow:0 2px 4px #3d35910a}
- .under-actions{margin:10px 0 -6px;font-size:.82rem;justify-content:center;gap:0}
+ .under-actions{margin:10px 0 -6px;font-size:.82rem;justify-content:center;gap:14px}
  .under-actions span{display:none}
  .tools-head{margin:24px 0 14px}
  .tools-head h2{font-size:1.33rem}

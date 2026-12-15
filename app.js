@@ -110,7 +110,7 @@ function setBusy(busy) {
     const text = $('status').textContent;
     status(/^Added \d+ pages?\.$|^Sample opened|^Camera photo added|^PDF ready/.test(text) ? '' : text);
   }
-  for (const id of ['upload','camera','demo','add','more-camera','phone-camera','more-phone']) $(id).disabled = busy;
+  for (const id of ['upload','camera','live-camera','demo','add','more-camera','phone-camera','more-phone']) $(id).disabled = busy;
   $('download').disabled = busy || state.pages.length === 0;
   $('rebuild').disabled = busy || state.pages.length === 0;
   $('share').disabled = busy || state.pages.length === 0;
@@ -405,7 +405,11 @@ async function importFiles(files, action = '') {
           status('Finding page edges…');
           const image = await loadImage(file);
           const page = await newPage(image,name,file);
-          if (action==='capture') page.captureQuality = FocusGuide.measure(image);
+          if (action==='capture') {
+            try {
+              page.captureQuality = FocusGuide.measure(image);
+            } catch { /* A focus reading is optional for imported photos. */ }
+          }
           added.push(page);
         }
         firstName ??= name;
@@ -922,7 +926,11 @@ async function camera(onCapture, fallback = 'capture') {
     }
   }
 }
-for (const id of ['camera','more-camera']) $(id).addEventListener('click',()=>camera());
+$('camera').addEventListener('click',() => {
+  if ($('phone-camera').hidden) $('capture').click();
+  else camera();
+});
+for (const id of ['live-camera','more-camera']) $(id).addEventListener('click',()=>camera());
 function closeCamera() {
   releaseCamera();
   dialog.close();
@@ -1166,3 +1174,4 @@ PhoneCapture.mount({
     status(pages.length+' '+(pages.length===1?'phone photo added.':'phone photos added.'));
   }
 });
+$('live-camera').hidden = !$('phone-camera').hidden;

@@ -4,6 +4,7 @@ All data is synthetic. No camera, relay or live site is needed.
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from base64 import b64decode
 import tempfile
 import threading
 import zipfile
@@ -31,6 +32,9 @@ def check_engine(engine, url, output):
     mobile = engine.name == 'webkit'
     context = browser.new_context(viewport=dict(width=390, height=844) if mobile else dict(width=1366, height=860),
                                   is_mobile=mobile, has_touch=mobile, accept_downloads=True)
+    if mobile:
+        # Playwright's Windows WebKit reports a Mac user agent with zero touch points.
+        context.add_init_script("Object.defineProperty(navigator,'maxTouchPoints',{get:()=>5})")
     page = context.new_page()
     page.set_default_timeout(12000)
     errors = []
@@ -41,6 +45,41 @@ def check_engine(engine, url, output):
     assert page.locator('.tool-card').count() == 12
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     assert page.is_visible('#phone-camera') != mobile
+    assert page.is_visible('#live-camera') == mobile
+    # On mobile the main shutter opens the native camera picker. A shadow
+    # on a desk of similar tone must not become the bottom of that scan.
+    if mobile:
+        jpeg = page.evaluate("""() => {
+          const sample=Scan.canvas(1800,2400), ctx=Scan.pixels(sample);
+          ctx.scale(2,2);
+          ctx.fillStyle='#696969';
+          ctx.fillRect(0,0,900,1200);
+          ctx.fillStyle='#eee';
+          ctx.fillRect(90,90,720,1020);
+          ctx.fillStyle='#404040';
+          ctx.font='19px Arial';
+          for (let y=146; y<1090; y+=45) {
+            ctx.fillText('Statement no. 7234    Quantity 01    Amount RM 18.64',130,y);
+          }
+          ctx.fillStyle='rgba(18,18,18,.5)';
+          ctx.fillRect(90,805,720,305);
+          return sample.toDataURL('image/jpeg',.94).split(',')[1];
+        }""")
+        photo = output / 'native-shadow.jpg'
+        photo.write_bytes(b64decode(jpeg))
+        with page.expect_file_chooser() as picker:
+            page.click('#camera')
+        assert picker.value.element.get_attribute('capture') == 'environment'
+        picker.value.set_files(photo)
+        page.wait_for_function("state.pages.length === 1 && !state.busy")
+        native = page.evaluate("""() => {
+          const page=state.selected;
+          return [page.cropping,page.autoCrop,page.photoSize.height,page.originalFile?.size,page.points];
+        }""")
+        assert native[:4] == [False,True,2400,photo.stat().st_size], native
+        for corner, expected in zip(native[4], [[.10,.075],[.90,.075],[.90,.925],[.10,.925]]):
+            assert max(abs(a-b) for a,b in zip(corner,expected)) < .012, native
+        page.reload()
     page.fill('#tool-search', 'rotate')
     assert page.locator('.tool-card:visible').count() == 1
     page.fill('#tool-search', '')

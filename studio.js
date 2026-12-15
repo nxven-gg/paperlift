@@ -213,7 +213,7 @@ function liveEdges(video) {
 
 if ($('studio').hidden) document.body.classList.add('sender');
 
-$('dock-camera').onclick = ()=>$('more-camera').click();
+$('dock-camera').onclick = ()=>$('camera').click();
 $('dock-pages').onclick = ()=>document.querySelector('.pages').scrollIntoView({block:'start'});
 $('dock-pdf').onclick = ()=>$('download').click();
 PdfTools.next(document.querySelector('.pdf-result-body'), () => pdfFile);
