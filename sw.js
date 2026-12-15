@@ -1,5 +1,5 @@
 // Cache only the app's public, versioned files. No project, relay or blob URLs.
-const version = 'paperlift-20261216-5';
+const version = 'paperlift-20261216-6';
 const assets = [
   'index.html','style.css','editor.css','workspace.css','tools.css','share.css','manifest.webmanifest',
   'app-192.png','app-512.png','favicon.png','assets/mark.svg','assets/invoice.svg','assets/pen-test.pdf',

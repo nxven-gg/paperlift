@@ -829,12 +829,17 @@ async function selectStill(still,frame,attempt) {
   let timer;
   try {
     const {camera,settings}=still;
-    const file=await Promise.race([
-      camera.takePhoto(settings),
+    const capture = async () => {
+      const file = await camera.takePhoto(settings);
+      if (!file?.size || attempt!==state.cameraAttempt) return;
+      return {file,photo:await loadImage(file)};
+    };
+    const result = await Promise.race([
+      capture(),
       new Promise(resolve=>{timer=setTimeout(resolve,1800);})
     ]);
-    if (!file?.size || attempt!==state.cameraAttempt) return;
-    const photo=await loadImage(file);
+    if (!result) return;
+    const {file,photo} = result;
     if (attempt!==state.cameraAttempt || photo.width*photo.height<frame.width*frame.height*.95 ||
         !sameScene(frame,photo)) return;
     const quality=FocusGuide.measure(photo);
@@ -886,9 +891,11 @@ async function camera(onCapture, fallback = 'capture') {
         await video.play();
         if (attempt !== state.cameraAttempt || !dialog.open) return;
         if (track.readyState === 'ended' || Math.min(video.videoWidth,video.videoHeight) < 64) throw new Error('Empty camera frame');
-        if (track.getCapabilities?.().focusMode?.includes('continuous')) {
-          track.applyConstraints({...track.getConstraints(), advanced:[{focusMode:'continuous'}]}).catch(() => {});
-        }
+        try {
+          if (track.getCapabilities?.().focusMode?.includes('continuous')) {
+            track.applyConstraints({...track.getConstraints(), advanced:[{focusMode:'continuous'}]}).catch(() => {});
+          }
+        } catch { /* Keep the camera's default focus settings. */ }
         track.addEventListener('ended', () => {
           if (attempt !== state.cameraAttempt) return;
           releaseCamera();
@@ -897,7 +904,9 @@ async function camera(onCapture, fallback = 'capture') {
         prepareStill(track);
         $('take').disabled = false;
         $('camera-status').textContent = 'Fit the full page in the frame.';
-        stopFocusGuide = FocusGuide.start(video, $('focus-guide'));
+        try {
+          stopFocusGuide = FocusGuide.start(video, $('focus-guide'));
+        } catch { /* The manual shutter works without focus guidance. */ }
         stopEdges = liveEdges(video);
         return;
       } catch (error) {
@@ -947,7 +956,7 @@ async function captureFrame() {
   const hd = stillCamera && $('hd-photo').checked;
   let file;
   if (hd) {
-    $('take').disabled = $('native-camera').disabled = $('hd-photo').disabled = true;
+    $('take').disabled = $('hd-photo').disabled = true;
     const pending = selectStill(stillCamera,source,attempt);
     stopEdges?.();
     stopFocusGuide?.();
@@ -968,7 +977,10 @@ async function captureFrame() {
   status('Photo taken. Straightening page…');
   try {
     await nextFrame();
-    const quality = FocusGuide.measure(source);
+    let quality;
+    try {
+      quality = FocusGuide.measure(source);
+    } catch { /* Focus guidance is optional for a captured photo. */ }
     const page = await newPage(source,'Camera photo',file);
     page.captureQuality = quality;
     append([page]);

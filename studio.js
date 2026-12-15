@@ -123,9 +123,25 @@ function liveEdges(video) {
   const focus = $('focus-guide');
   $('auto-option').hidden = !Processing.supported;
   auto.checked = false;
-  let stopped = false, timer, prior, steady = 0, scene = 0, movingUntil = 0;
+  let stopped = false, timer, autoTimer, autoExpired = false;
+  let prior, steady = 0, scene = 0, movingUntil = 0;
   function hint(message) {
+    if (autoExpired) message = 'Auto snap paused. Tap Take photo to capture now.';
     if (feedback.textContent !== message) feedback.textContent = message;
+  }
+  function updateAuto() {
+    clearTimeout(autoTimer);
+    autoExpired = false;
+    steady = 0;
+    if (auto.checked) {
+      hint('Waiting for a steady, focused view. You can tap Take photo anytime.');
+      autoTimer = setTimeout(() => {
+        auto.checked = false;
+        autoExpired = true;
+        steady = 0;
+        hint('');
+      }, 4000);
+    }
   }
   // A detection in the worker belongs to the frame that started it.
   // Discard it and the visible outline as soon as the page moves.
@@ -139,6 +155,7 @@ function liveEdges(video) {
   }
   video.addEventListener('paperlift-motion',invalidate);
   video.addEventListener('resize',invalidate);
+  auto.addEventListener('change',updateAuto);
   const sample = async () => {
     if (stopped || !Processing.supported) return;
     const started = performance.now(), id = scene;
@@ -172,8 +189,8 @@ function liveEdges(video) {
         far ? 'Move closer. Keep all four edges in view.' :
         auto.checked && focus.dataset.focus === 'blank' ? 'Use Take photo for a blank page.' :
         small ? 'Use Device camera for finer print.' :
-        auto.checked ? 'Hold still for auto snap.' :
-        !sharp ? 'Keep the page flat and evenly lit.' : 'Check the outline, then take a photo.');
+        auto.checked ? 'Waiting for a steady, focused view. You can tap Take photo anytime.' :
+        'Check the outline, then tap Take photo.');
       if (steady>=3) return captureFrame();
     } catch {
       if (!stopped) invalidate();
@@ -186,6 +203,8 @@ function liveEdges(video) {
   return () => {
     stopped = true;
     clearTimeout(timer);
+    clearTimeout(autoTimer);
+    auto.removeEventListener('change',updateAuto);
     video.removeEventListener('paperlift-motion',invalidate);
     video.removeEventListener('resize',invalidate);
     svg.toggleAttribute('hidden',true);

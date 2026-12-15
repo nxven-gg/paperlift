@@ -3,8 +3,8 @@ const FocusGuide = (() => {
     checking: 'Checking focus…',
     dark: 'Add more light to the page.',
     blank: 'Aim at some print to check focus.',
-    moving: 'Hold the camera still.',
-    soft: 'Text looks soft. Let the camera focus.',
+    moving: 'Camera moving. You can still take a photo.',
+    soft: 'Text looks soft. Try moving slightly farther away.',
     clear: 'Focus looks good.'
   };
 
@@ -90,20 +90,30 @@ const FocusGuide = (() => {
     const pixels = surface.width = surface.height = 192;
     const ctx = surface.getContext('2d',{willReadFrequently:true});
     const previous = new Uint8Array(24*24);
+    const changes = new Int16Array(previous.length);
+    const histogram = new Uint16Array(511);
     let ready = false;
     return source => {
       ctx.drawImage(source,0,0,pixels,pixels);
       const rgba = ctx.getImageData(0,0,pixels,pixels).data;
-      let moving = 0;
+      histogram.fill(0);
       for (let y=0, j=0; y<pixels; y+=8) for (let x=0; x<pixels; x+=8, j++) {
         let total=0;
         for (let v=y; v<y+8; v++) for (let i=4*(v*pixels+x); i<4*(v*pixels+x+8); i+=4) {
           total+=rgba[i]+2*rgba[i+1]+rgba[i+2];
         }
         const value=total>>8;
-        if (Math.abs(value-previous[j])>25) moving++;
+        changes[j] = value-previous[j];
+        histogram[changes[j]+255]++;
         previous[j]=value;
       }
+      // A change in exposure affects most of the frame at once. Center
+      // on that change before counting areas that actually moved.
+      let median = 0, remaining = changes.length/2;
+      while ((remaining -= histogram[median]) > 0) median++;
+      const exposure = median-255;
+      let moving = 0;
+      for (const change of changes) if (Math.abs(change-exposure)>25) moving++;
       const moved = ready && moving>=24;
       ready = true;
       return moved;

@@ -72,6 +72,27 @@ def check(engine, url):
     }""")
     assert hd == [1080, False, False, False], hd
 
+    page.evaluate("""() => {
+      const ctx=Scan.pixels(live), guide=$('focus-guide');
+      const frame=ctx.getImageData(0,0,live.width,live.height);
+      for (let i=0; i<frame.data.length; i+=4) {
+        frame.data[i]+=38;
+        frame.data[i+1]+=38;
+        frame.data[i+2]+=38;
+      }
+      window.stopExposureGuide=FocusGuide.start(live,guide);
+      window.lighten=()=>ctx.putImageData(frame,0,0);
+    }""")
+    page.wait_for_function("$('focus-guide').dataset.focus==='clear'")
+    page.evaluate("""() => {
+      window.falseMotion=0;
+      live.addEventListener('paperlift-motion',()=>falseMotion++);
+      lighten();
+    }""")
+    page.wait_for_timeout(380)
+    assert page.evaluate("falseMotion===0 && $('focus-guide').dataset.focus==='clear'")
+    page.evaluate("stopExposureGuide(); expose(0,0)")
+
     # Keep an outline request pending while the page moves. Its result
     # must never reappear, even if the next frame is already stable.
     page.evaluate("""() => {
@@ -92,13 +113,17 @@ def check(engine, url):
     page.evaluate("resolveFrame()")
     page.wait_for_function("pending.length")
     assert page.evaluate("$('live-crop').hasAttribute('hidden')")
-    page.evaluate("() => { $('auto-snap').checked=true; expose(1,0,12); }")
+    page.evaluate("expose(1,0,12)")
+    page.locator('#auto-snap').evaluate("(auto) => { auto.checked=true; auto.dispatchEvent(new Event('change')); }")
     page.wait_for_function("$('focus-guide').dataset.focus==='soft'")
     page.evaluate("window.flush=setInterval(()=>{ if (pending.length) resolveFrame(); },25)")
     page.wait_for_function("!$('live-crop').hasAttribute('hidden')")
     page.wait_for_timeout(950)
     assert page.evaluate('shots===0')
+    page.wait_for_function("!$('auto-snap').checked && $('camera-status').textContent.includes('Tap Take photo')")
+    assert page.evaluate('shots===0')
     page.evaluate('expose(0,0)')
+    page.locator('#auto-snap').evaluate("(auto) => { auto.checked=true; auto.dispatchEvent(new Event('change')); }")
     page.wait_for_function('shots===1')
     page.evaluate('clearInterval(flush)')
     assert page.evaluate("!$('focus-guide').textContent && $('live-crop').hasAttribute('hidden')")
