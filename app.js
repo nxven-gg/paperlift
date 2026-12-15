@@ -194,7 +194,8 @@ function paint() {
   $('zoom').innerHTML = state.detail ? icon('zoom-out')+'Fit page' : icon('zoom-in')+'Zoom';
   $('compare').innerHTML = icon('flip-horizontal-2') + (state.compare ? 'Show scan' : 'Original');
   $('zoom').setAttribute('aria-pressed', String(state.detail));
-  $('resolution').textContent = state.compare ? 'Original photo' : !state.detail ? 'Scan preview' : image.width.toLocaleString() + ' × ' + image.height.toLocaleString() + ' px';
+  const previewLabel = image.tableAligned ? 'Table aligned' : 'Scan preview';
+  $('resolution').textContent = state.compare ? 'Original photo' : !state.detail ? previewLabel : image.width.toLocaleString() + ' × ' + image.height.toLocaleString() + ' px';
   if (view.width !== width || view.height !== height) { view.width = width; view.height = height; }
   view.style.width = cssWidth + 'px';
   view.style.height = cssHeight + 'px';

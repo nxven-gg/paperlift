@@ -232,134 +232,240 @@ const Flatten = (() => {
     return {anchor,curve};
   }
 
-  // On forms a column divider can obscure every rule at the center of
-  // the sheet. Vote for long ridges across the full span instead. Keep
-  // one observation per cross section so a paragraph cannot outweigh a
-  // thin but continuous line. All coordinates are on the analysis copy.
+  // Follow dark, narrow strokes across the sheet in short strips. Fitting
+  // one straight line to the whole stroke misses S-bends and tilted ends.
+  // Only bounded, continuous paths can become an axis of a table.
   function rules(light,w,h,vertical,start,end) {
     const size=vertical?w:h, step=vertical?1:w, along=vertical?w:1;
     const span=end-start, reach=limit(Math.round(Math.min(w,h)*.005),2,5);
-    const n=Math.min(span,520), ridges=[], samples=[];
+    const n=Math.min(span,720);
     if (n<24) return [];
+    const blocks=limit(Math.floor(span/(vertical?6:9)),8,80);
+    const band=span/blocks, travel=Math.ceil(band*(vertical ? .29:.19))+1;
+    const signals=new Float32Array(blocks*size), ridges=[];
     for (let j=0;j<n;j++) {
-      const u=(j+.5)/n-.5, off=(start+Math.floor((j+.5)*span/n))*along;
-      const marks=[];
+      const u=(j+.5)/n, off=(start+Math.floor(u*span))*along;
+      const strip=Math.floor(u*blocks)*size, marks=[];
       for (let p=reach;p<size-reach;p++) {
         const i=off+p*step, l=light[i];
         if (l>=light[i-step] || l>light[i+step]) continue;
         const bg=Math.min(light[i-step*reach],light[i+step*reach]);
-        if (bg-l<10) continue;
+        if (bg-l<Math.max(6,bg*.036)) continue;
         let moment=0, sum=0;
         for (let k=1-reach;k<reach;k++) {
           const value=Math.max(0,bg-light[i+k*step]-4);
           moment+=k*value;
           sum+=value;
         }
-        const x=p+.5+moment/sum;
-        marks.push(x);
-        samples.push(u,x);
+        const x=p+moment/sum;
+        marks.push(x+.5);
+        const ink=Math.min(1,(bg-l-2)/Math.max(9,bg*.09))*blocks/n;
+        for (let z=Math.round(x)-1;z<=Math.round(x)+1;z++) {
+          signals[strip+z]+=ink*Math.max(0,1-.6*Math.abs(z-x));
+        }
       }
       ridges.push(marks);
     }
-    const bins=new Float32Array(size), score=new Float32Array(size), slopes=new Float32Array(size);
-    const steps=limit(Math.ceil(span*.055),4,35);
-    for (let j=-steps;j<=steps;j++) {
-      const tilt=.10*span*j/steps;
-      bins.fill(0);
-      for (let k=0;k<samples.length;k+=2) {
-        const pos=samples[k+1]-samples[k]*tilt, index=Math.floor(pos), f=pos-index;
-        if (index<0 || index+1>=size) continue;
-        bins[index]+=1-f;
-        bins[index+1]+=f;
-      }
-      for (let p=1;p<size-1;p++) {
-        const value=bins[p]+.68*(bins[p-1]+bins[p+1]);
-        if (value>score[p]) {score[p]=value; slopes[p]=tilt;}
-      }
-    }
-    const lines=[];
-    for (let p=reach;p<size-reach;p++) {
-      if (score[p]<n*.26 || score[p]<score[p-1] || score[p]<=score[p+1]) continue;
-      let center=p, slope=slopes[p], bow=0, count=0, error=0;
-      // Fit y = center + slope*u + bow*u^2 using successively tighter
-      // neighborhoods. The intersections of rules may be absent.
-      for (const radius of [3.2,2.3,1.6]) {
-        let x=0,xx=0,xxx=0,xxxx=0,y=0,xy=0,xxy=0;
-        count=error=0;
-        for (let j=0;j<n;j++) {
-          const u=(j+.5)/n-.5, target=center+u*(slope+bow*u);
-          let best=radius, v=0;
-          for (const mark of ridges[j]) {
-            const d=Math.abs(mark-target);
-            if (d<best) {best=d;v=mark;}
+    // Accumulate evidence from both ends. Trace back from peaks in the
+    // middle, so a folded corner or a short gap cannot set the direction.
+    const right=new Int16Array(size);
+    const mid=blocks>>1, path=new Int16Array(blocks*size), scores=new Float32Array(size);
+    for (const dir of [1,-1]) {
+      let previous=new Float32Array(size), current=new Float32Array(size);
+      for (let j=dir>0?0:blocks-1;j!==mid+dir;j+=dir) {
+        const base=j*size;
+        for (let p=1;p<size-1;p++) {
+          let best=previous[p], winner=p;
+          for (let k=Math.max(1,p-travel);k<=Math.min(size-2,p+travel);k++) {
+            const d=Math.abs(k-p), candidate=previous[k]-.045*d-.022*d*d;
+            if (candidate>best) {best=candidate; winner=k;}
           }
-          if (!v) continue;
-          count++; error+=best;
-          x+=u; xx+=u*u; xxx+=u*u*u; xxxx+=u*u*u*u;
-          y+=v; xy+=u*v; xxy+=u*u*v;
+          current[p]=best+Math.min(1,signals[base+p]);
+          if (j===mid) scores[p]+=dir>0?current[p]:best;
+          if (j!==mid || dir>0) path[base+p]=winner;
+          else right[p]=winner;
         }
-        if (count<n*.55) break;
-        const a=xx-x*x/count, b=xxx-x*xx/count, c=xxxx-xx*xx/count;
-        const d=xy-x*y/count, e=xxy-xx*y/count;
-        bow=vertical ? 0 : limit((e*a-b*d)/(a*c-b*b),-span*.09,span*.09);
-        slope=(d-bow*b)/a;
-        center=(y-slope*x-bow*xx)/count;
+        [previous,current]=[current,previous];
       }
-      if (count<n*(vertical ? .69 : .64) || error/count>.52 || Math.abs(slope)>span*.11) continue;
-      if (lines.length && center-lines.at(-1).center<2*reach) continue;
-      lines.push({center,slope,bow});
     }
-    return lines;
+    const found=[];
+    for (let p=reach;p<size-reach;p++) {
+      if (scores[p]<blocks*.40 || scores[p]<scores[p-1] || scores[p]<=scores[p+1]) continue;
+      if (found.some(row=>Math.abs(row.seed-p)<2*reach)) continue;
+      const trace=new Float32Array(blocks);
+      trace[mid]=p+.5;
+      let cur=p;
+      for (let j=mid;j>0;j--) {
+        cur=path[j*size+cur];
+        trace[j-1]=cur+.5;
+      }
+      cur=right[p];
+      for (let j=mid+1;j<blocks;j++) {
+        trace[j]=cur+.5;
+        cur=path[j*size+cur];
+      }
+      const values=new Float32Array(n);
+      let hits=0, error=0, onLine=0;
+      for (let j=0;j<n;j++) {
+        const target=sample(trace,(j+.5)*blocks/n-.5);
+        let distance=1.85;
+        for (const mark of ridges[j]) {
+          const d=Math.abs(mark-target);
+          if (d<distance) {distance=d; values[j]=mark;}
+        }
+        if (!values[j]) continue;
+        error+=distance;
+        hits++;
+        if (distance<.88) onLine++;
+      }
+      if (hits<n*(vertical ? .65:.60) || onLine<n*.51 || error/hits>.65) continue;
+      const curve=fitRule(values,blocks,span);
+      if (!curve) continue;
+      const center=sample(curve,blocks*.5);
+      const slope=curve[blocks]-curve[0];
+      if (Math.abs(slope)>.14*span || curve.some(v=>Math.abs(v-center)>span*.11)) continue;
+      found.push({center,slope,curve,seed:p,coverage:hits/n});
+    }
+    return found.sort((a,b)=>a.center-b.center);
+  }
+
+  // Robust local regression recovers subpixel centers between crossings.
+  // Downweight text touching the rule and bridge missing intersections.
+  function fitRule(values,blocks,span) {
+    const n=values.length, curve=new Float32Array(blocks+1);
+    const radius=limit(n*.77/blocks,2.7,14);
+    for (let j=0;j<=blocks;j++) {
+      const center=n*j/blocks;
+      const start=Math.max(0,Math.floor(center-4*radius)), end=Math.min(n,Math.ceil(center+4*radius));
+      let c=0, m=0;
+      for (let pass=0;pass<2;pass++) {
+        let s=0,x=0,xx=0,y=0,xy=0;
+        for (let i=start;i<end;i++) {
+          const v=values[i];
+          if (!v) continue;
+          const t=i+.5-center;
+          const confidence=pass ? 1/(1+((v-c-m*t)/.65)**2) : 1;
+          const weight=Math.exp(-.5*(t/radius)**2)*confidence;
+          s+=weight; x+=t*weight; xx+=t*t*weight;
+          y+=v*weight; xy+=v*t*weight;
+        }
+        if (s<.22) break;
+        const slope=(s*xy-x*y)/(s*xx-x*x+.12*s);
+        m=limit(slope,-.30*span/n,.30*span/n);
+        c=(y-m*x)/s;
+      }
+      curve[j]=c;
+    }
+    const first=curve.findIndex(v=>v>0);
+    if (first<0) return null;
+    curve.fill(curve[first],0,first);
+    for (let i=first+1;i<=blocks;i++) {
+      if (!curve[i]) curve[i]=curve[i-1];
+      if (Math.abs(curve[i]-curve[i-1])>span/blocks*.32+.5) return null;
+    }
+    return curve;
+  }
+
+  // Inspect the vertical rules in coordinates relative to the local top
+  // and bottom of each row. A level crop through a bowed table can miss
+  // the ends of several dividers and estimate the wrong slope.
+  function traceColumns(light,w,h,rows) {
+    const top=rows[0].center, bottom=rows.at(-1).center;
+    const height=Math.round(bottom-top);
+    if (height<24) return [];
+    const band=new Uint8Array(w*height);
+    const lines=rows.map(row=>Float32Array.from({length:w},(_,i)=>
+      sample(row.curve,(i+.5)/w*(row.curve.length-1))-.5));
+    let k=1;
+    for (let j=0,at=0;j<height;j++) {
+      const v=top+(j+.5)/height*(bottom-top);
+      while (k+1<rows.length && v>rows[k].center) k++;
+      const f=(v-rows[k-1].center)/(rows[k].center-rows[k-1].center);
+      const a=lines[k-1], b=lines[k];
+      for (let x=0;x<w;x++,at++) {
+        const y=limit(mix(a[x],b[x],f),0,h-1.001), i=Math.floor(y);
+        band[at]=mix(light[i*w+x],light[(i+1)*w+x],y-i);
+      }
+    }
+    return rules(band,w,height,true,0,height);
+  }
+
+  function separated(first,last) {
+    const gap=last.center-first.center;
+    return gap>3 && first.curve.every((v,k)=>last.curve[k]-v>.48*gap);
   }
 
   function grid(light,w,h) {
     const rows=rules(light,w,h,false,0,w);
-    if (rows.length<3 || rows.length>18) return null;
-    for (let i=0;i<rows.length-2;i++) {
-      const a=Math.ceil(rows[i].center), b=Math.floor(rows[i+2].center);
-      if (b-a<Math.max(26,.042*h) || b-a>h*.53) continue;
-      const columns=rules(light,w,h,true,a,b);
-      if (columns.length<3 || columns.at(-1).center-columns[0].center<w*.55) continue;
-      const left=columns[0], right=columns.at(-1), span=right.center-left.center;
-      if (columns.some(c=>Math.abs(c.slope-mix(left.slope,right.slope,(c.center-left.center)/span))>(b-a)*.026+1)) continue;
-      // Reject implausible crossing rows even on forms with missing lines.
-      const aligned=rows.filter((row,j)=>j>=i && j<=i+2 ||
-        Math.abs(row.slope-rows[i].slope)<w*.045 && Math.abs(row.bow-rows[i].bow)<w*.09);
-      if (aligned.some((row,j)=>j && (.5*Math.abs(row.slope-aligned[j-1].slope)+
-        .25*Math.abs(row.bow-aligned[j-1].bow))>.4*(row.center-aligned[j-1].center))) continue;
+    if (rows.length<2 || rows.length>48) return null;
+    // Verify candidate rows against perpendicular strokes. Nearby body
+    // text can also form a continuous ridge. Keep it out of the mesh.
+    let trials=0;
+    for (const gap of [2,1]) for (let i=0;i+gap<rows.length;i++) {
+      const group=rows.slice(i,i+gap+1);
+      const a=group[0].center, b=group.at(-1).center;
+      if (b-a<Math.max(26,.043*h) || b-a>h*.55) continue;
+      if (group.some((row,j)=>j && !separated(group[j-1],row))) continue;
+      if (++trials>12) return null;
+      const columns=traceColumns(light,w,h,group);
+      if (columns.length<(gap===1?4:3) || columns.at(-1).center-columns[0].center<w*.55) continue;
+      if (columns.some((c,k)=>k && !separated(columns[k-1],c))) continue;
+      if (columns[0].curve.some(x=>x<=0) || columns.at(-1).curve.some(x=>x>=w)) continue;
+      const aligned=group.slice();
+      for (const row of rows) {
+        if (row.coverage<.85 || row.center>=a && row.center<=b) continue;
+        if (Math.abs(row.slope-rows[i].slope)>w*.052) continue;
+        const at=aligned.findIndex(line=>line.center>row.center);
+        const j=at<0?aligned.length:at;
+        if (j && !separated(aligned[j-1],row)) continue;
+        if (j<aligned.length && !separated(row,aligned[j])) continue;
+        aligned.splice(j,0,row);
+      }
       return {kind:'grid',rows:aligned,columns,w,h,a,b};
     }
     return null;
   }
 
-  function gridMap(model,width,height) {
+  // Build a mesh through the actual printed coordinates. The output
+  // intervals retain the photographed column widths and row heights.
+  function gridMap(model,width,height,inset) {
     const {w,h,a,b,columns,rows}=model;
-    const offsets=new Float32Array(width), scales=new Float32Array(height);
-    const shifts=new Float32Array(height), curves=new Float32Array(height);
-    // Keep each divider vertical, including the inner ones on bowed
-    // sheets. Limit the shear between close rules to avoid pinching text.
-    let k=1;
-    for (let x=0;x<width;x++) {
-      const u=(x+.5)*w/width;
-      while (k+1<columns.length && u>columns[k].center) k++;
-      const prev=columns[k-1], next=columns[k];
-      const f=limit((u-prev.center)/(next.center-prev.center),0,1);
-      const margin=limit(Math.min(u,w-u)/(.017*w),0,1);
-      const value=mix(prev.slope,next.slope,f)*margin/w;
-      offsets[x]=x ? limit(value,offsets[x-1]-.38/width,offsets[x-1]+.38/width) : value;
+    const position=(i,size)=>inset+(i+.5)/size*(1-2*inset);
+    const horizontal=rows.map(row=>Float32Array.from({length:width},(_,i)=>
+      (sample(row.curve,position(i,width)*(row.curve.length-1))-row.center)/h));
+    const vertical=columns.map(col=>Float32Array.from({length:height},(_,i)=>{
+      const y=position(i,height)*h;
+      const t=(y-a)/(b-a);
+      const fade=limit(Math.min(y,h-y)/(.04*h),0,1);
+      return (sample(col.curve,t*(col.curve.length-1))-col.center)*fade/w;
+    }));
+    function intervals(lines,maps,n,size,extra) {
+      const lower=[],upper=[],fraction=new Float32Array(n);
+      let k=1;
+      for (let i=0;i<n;i++) {
+        const u=position(i,n)*size;
+        while (k+1<lines.length && u>lines[k].center) k++;
+        const left=lines[k-1].center, right=lines[k].center;
+        fraction[i]=limit((u-left)/(right-left),-extra,1+extra);
+        lower.push(maps[k-1]); upper.push(maps[k]);
+      }
+      return {lower,upper,fraction};
     }
-    let r=1;
-    for (let y=0;y<height;y++) {
-      const v=(y+.5)/height*h;
-      while (r+1<rows.length && v>rows[r].center) r++;
-      const prev=rows[r-1], next=rows[r];
-      const t=limit((v-prev.center)/(next.center-prev.center),-.65,1.65);
-      const fade=limit(Math.min(v,h-v)/(.038*h),0,1);
-      shifts[y]=mix(prev.slope,next.slope,t)*fade/h;
-      curves[y]=mix(prev.bow,next.bow,t)*fade/h;
-      scales[y]=limit((v-a)/(b-a)-.5,-.65,.65)*fade;
+    const x=intervals(columns,vertical,width,w,0);
+    const y=intervals(rows,horizontal,height,h,.35);
+    // Interpolate from the outermost divider to the page edge. A fixed
+    // fade width leaves the outer lines slanted on tight crops.
+    const left=columns[0].center/w, right=1-columns.at(-1).center/w;
+    const dx=new Float32Array(width), dy=new Float32Array(height);
+    for (let i=0;i<width;i++) {
+      const u=position(i,width);
+      dx[i]=Math.min(u/left,(1-u)/right,1);
     }
-    return {offsets,scales,shifts,curves};
+    for (let i=0;i<height;i++) {
+      const v=position(i,height);
+      dy[i]=limit(Math.min(v,1-v)/.05,0,1);
+    }
+    return {x,y,dx,dy};
   }
 
   function frame(light,w,h) {
@@ -386,8 +492,8 @@ const Flatten = (() => {
   }
 
   // Precompute the separable components once for the final camera lookup.
-  function prepare(model,width,height) {
-    if (model.kind==='grid') return gridMap(model,width,height);
+  function prepare(model,width,height,inset = 0) {
+    if (model.kind==='grid') return gridMap(model,width,height,inset);
     if (model.kind==='lines') {
       const {slopes,arcs,extra}=model, ratio=width/height*(1+2*extra);
       const rows=new Float32Array(height), shifts=new Float32Array(height), curves=new Float32Array(height);

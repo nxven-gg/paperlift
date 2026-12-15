@@ -262,11 +262,77 @@ globalThis.Clarity = (() => {
     }
   }
 
+  // The brightest pixels in a dark phone shadow can be several noise
+  // levels above the paper. Measure this spread against the darkest sample
+  // in each cell. A low percentile keeps printed strokes out of the estimate.
+  function grainFloor({w,h,step,paper,darkest,edge,levels}) {
+    const side = Math.max(16,Math.round(Math.min(w,h)*.045));
+    const cols = Math.ceil(w/side), rows = Math.ceil(h/side);
+    const values = new Float32Array(cols*rows), bins = new Int32Array(64);
+    // Larger cells include more samples, so the minimum falls further
+    // below the average. Reduce the multiplier accordingly.
+    const factor = step === 1 ? 3.4 : step === 2 ? 2.4 : step === 3 ? 2.1 : 1.95;
+    const within = step === 2 ? 1.75 : 1.38;
+    // Single-pixel samples lack the averaging of larger cells. Require
+    // stronger evidence before treating a cluster of them as a glyph.
+    const inkThreshold = step === 1 ? .93 : .61;
+    for (let row = 0, k = 0; row < rows; row++) {
+      const bottom = Math.min(h,(row+1)*side);
+      for (let col = 0; col < cols; col++,k++) {
+        const right = Math.min(w,(col+1)*side);
+        bins.fill(0);
+        let n = 0;
+        for (let y = row*side; y < bottom; y++) {
+          for (let x = col*side, i = y*w+x; x < right; x++,i++) {
+            if (edge[i] === SPILL || paper[i] < 48) continue;
+            const range = Math.round((levels[i]-darkest[i])*within);
+            bins[Math.min(63,Math.max(paper[i]-darkest[i],range))]++;
+            n++;
+          }
+        }
+        let p = 0, count = n*.35;
+        while (p < 63 && (count -= bins[p]) > 0) p++;
+        values[k] = Math.min(52,Math.max(0,(p-.4)*factor));
+      }
+    }
+    const floor = new Uint8Array(w*h), signal = new Uint8Array(w*h);
+    for (let y = 0, i = 0; y < h; y++) {
+      const v = Math.max(0,Math.min(rows-1,(y+.5)/side-.5));
+      const a = Math.floor(v)*cols, b = Math.min(a+cols,(rows-1)*cols), dy = v-Math.floor(v);
+      for (let x = 0; x < w; x++,i++) {
+        const u = Math.max(0,Math.min(cols-1,(x+.5)/side-.5));
+        const l = Math.floor(u), r = Math.min(l+1,cols-1), dx = u-l;
+        const p = floor[i] = Math.round((1-dy)*((1-dx)*values[a+l]+dx*values[a+r])
+          +dy*((1-dx)*values[b+l]+dx*values[b+r]));
+        signal[i] = Math.min(4,Math.max(0,(paper[i]-darkest[i]-inkThreshold*p)/Math.max(1,p*.11)));
+      }
+    }
+    // Restore sensitivity near coherent clusters (letters), or along a
+    // line in either axis (rules). A lone noise peak cannot pass this test.
+    for (let y = 3; y < h-3; y++) {
+      for (let x = 3, i = y*w+3; x < w-3; x++,i++) {
+        if (floor[i] < 5) continue;
+        let sum = 0, vertical = 0, horizontal = 0;
+        for (let j = -2; j <= 2; j++) {
+          const u = i+j*w;
+          sum += signal[u-2]+signal[u-1]+signal[u]+signal[u+1]+signal[u+2];
+          vertical += signal[u];
+          horizontal += signal[i+j];
+        }
+        horizontal += signal[i-3]+signal[i+3];
+        vertical += signal[i-3*w]+signal[i+3*w];
+        const support = Math.max(sum/2.1,vertical,horizontal);
+        floor[i] *= 1-.71*Math.min(1,Math.max(0,(support-6)/9));
+      }
+    }
+    return floor;
+  }
+
   // A small amount in a table may be much paler than the lines around it.
   // Measure the contrast within clusters of short strokes independently of
   // the page black point. Require detail on both axes so a shadow boundary
   // or an isolated speck cannot be treated like a printed word.
-  function smallPrint({w,h,paper,levels,edge}) {
+  function smallPrint({w,h,paper,levels,edge},floorMap) {
     const stride = Math.max(5,Math.round(Math.min(w,h)*.013));
     const cols = Math.ceil(w/stride), rows = Math.ceil(h/stride);
     const evidence = new Float32Array(cols*rows), contrast = new Float32Array(cols*rows);
@@ -280,7 +346,7 @@ globalThis.Clarity = (() => {
         for (let v = top; v < bottom; v++) {
           for (let i = v*w+left; i < v*w+right; i++) {
             const p = paper[i], l = levels[i], gap = p-l;
-            if (gap < 4 || p < 50 || edge[i] === SPILL) continue;
+            if (gap < Math.max(4,floorMap[i]*.72) || p < 50 || edge[i] === SPILL) continue;
             const t = Math.max(5,p*.032);
             if (Math.max(levels[i-1],levels[i+1])-l > t) horizontal++;
             if (Math.max(levels[i-w],levels[i+w])-l > t) vertical++;
@@ -399,8 +465,11 @@ globalThis.Clarity = (() => {
     const threshold = floor/gain;
     const model = lighting(data,light,width,height);
     const {w,h,step,paper,fine,edge} = model;
-    if (lowResolution && color) paperTone(model);
-    const print = color && smallPrint(model);
+    // At native size estimate noise before paperTone clips its bright tail.
+    if (lowResolution && color && step > 1) paperTone(model);
+    const floorMap = color && grainFloor(model);
+    if (lowResolution && color && step === 1) paperTone(model);
+    const print = color && smallPrint(model,floorMap);
     const {cols,rows,tiles,stride} = inkMap(model);
     const offsets = new Uint32Array(width), weights = new Float32Array(width);
     const tileX = new Uint16Array(width), tileWeight = new Float32Array(width);
@@ -436,9 +505,11 @@ globalThis.Clarity = (() => {
         const spread = color
           ? Math.max(data[p],data[p+1],data[p+2])-Math.min(data[p],data[p+1],data[p+2]) : 0;
         // Most of a page is blank. Skip the fine contrast pass there.
+        const grainMinimum = floorMap ? floorMap[at] : 0;
         const weak = print ? Math.min(1, Math.max(0,(.39-print.level[at]/255)*5)) : 0;
         const text = print ? weak*print.confidence[at]/255 : 0;
-        if (region !== SOLID_INK && l >= 36 && spread <= 34 && local-l <= Math.max(3.5,threshold*local)*(1-.5*text)) {
+        const cutoff = Math.max(grainMinimum,Math.max(3.5,threshold*local)*(1-.5*text));
+        if (region !== SOLID_INK && l >= 36 && spread <= 34 && local-l <= cutoff) {
           data[p] = data[p+1] = data[p+2] = 255;
           continue;
         }
@@ -491,6 +562,9 @@ globalThis.Clarity = (() => {
         if (region === SOLID_INK) density = Math.max(density,1-Math.max(0,l-53)/167);
         else if (l < 35) density = Math.max(density,(35-l)/20);
         if (spread > 34) density = Math.max(density, Math.min(1,(spread-34)/50)*(1-l/245));
+        if (grainMinimum && spread < 34 && region !== SOLID_INK && base > 45) {
+          density *= Math.min(1,Math.max(0,(gap-grainMinimum)/Math.max(3,grainMinimum*.43)));
+        }
         const tone = 255*(1-Math.min(1,density));
         if (color) {
           const chroma = Math.min(1,density*4)*1.35;

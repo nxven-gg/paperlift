@@ -142,9 +142,11 @@ def check_engine(engine, url, output):
         ctx.quadraticCurveTo(220,y+4,425,y+5);
       }
       for (const x of [15,87,220,289,365,425]) {
-        const dy=(x-220)*.024;
-        ctx.moveTo(x-1,210+dy);
-        ctx.lineTo(x+1,291+dy);
+        const t=(x-15)/410, dy=-5+18*t-8*t*t;
+        // Inward lean at the outside, different bows in the middle.
+        const dx=3*(1-2*t);
+        ctx.moveTo(x-dx,210+dy);
+        ctx.quadraticCurveTo(x+(x<240 ? 4 : -4),251+dy,x+dx,291+dy);
       }
       ctx.stroke();
       ctx.fillStyle='#a2a2a2';
@@ -152,7 +154,10 @@ def check_engine(engine, url, output):
       ctx.fillText('23.50',311,282);
       const points=Scan.box(), mids=Scan.edgeMidpoints(points);
       const model=Flatten.analyze(src,points,mids,false);
-      const image=await Processing.process(src,{filter:'pro',points,mids,automatic:true,rotation:0,angle:0});
+      const options={filter:'pro',points,mids,automatic:true,rotation:0,angle:0};
+      const image=await Processing.process(src,options);
+      const cached=await Processing.process(src,{...options,filter:'clean'});
+      const disabled=await Processing.process(src,{...options,flatten:false});
       const {width:w,height:h}=image;
       const data=Scan.pixels(image).getImageData(0,0,w,h).data;
       const samples=[.1,.28,.59,.75,.91].map(x=>{
@@ -168,9 +173,47 @@ def check_engine(engine, url, output):
       for(let y=Math.floor(.422*h);y<.445*h;y++) {
         for(let x=Math.floor(.692*w);x<.76*w;x++) count+=data[(y*w+x)*4]<165;
       }
-      return [model?.kind,Math.max(...samples)-Math.min(...samples),count];
+      const drifts=[15,87,220,289,365,425].map(x=>{
+        const positions=[225,238,249,278,282].map(y=>{
+          const row=Math.round(y*h/640);
+          let sum=0, pos=0;
+          for(let i=Math.floor((x-9)*w/440);i<(x+9)*w/440;i++){
+            const ink=Math.max(0,220-data[(row*w+i)*4]);
+            sum+=ink;
+            pos+=i*ink;
+          }
+          return pos/sum;
+        });
+        return Math.max(...positions)-Math.min(...positions);
+      });
+      return [model?.kind,Math.max(...samples)-Math.min(...samples),count,
+        model?.columns.length,drifts,image.tableAligned,cached.tableAligned,!!disabled.tableAligned];
     }""")
     assert result[0] == 'grid' and result[1] < 3 and result[2] > 16, result
+    assert result[3] == 6 and all(d is not None and d < 2.5 for d in result[4]), result
+    assert result[5:] == [True, True, False], result
+    # Phone grain in a dark shadow should disappear without erasing
+    # a nearby thin divider. Use deterministic noise in both engines.
+    grain = page.evaluate("""() => {
+      const sheet=Scan.canvas(400,530), ctx=Scan.pixels(sheet);
+      const frame=ctx.createImageData(400,530), data=frame.data;
+      let seed=15;
+      for (let i=0;i<data.length;i+=4) {
+        seed=(Math.imul(1664525,seed)+1013904223)>>>0;
+        data[i]=data[i+1]=data[i+2]=98+(seed>>>28);
+        data[i+3]=255;
+      }
+      ctx.putImageData(frame,0,0);
+      ctx.fillStyle='#444';
+      ctx.fillRect(35,250,330,1);
+      return ['pro','clean'].map(filter=>{
+        const img=Clarity.enhance(sheet,filter,'normal',true);
+        const ctx=Scan.pixels(img);
+        const dark=y=>ctx.getImageData(40,y,320,1).data.filter((v,i)=>!(i%4) && v<175).length;
+        return [dark(350),dark(250)];
+      });
+    }""")
+    assert all(specks < 4 and line > 310 for specks,line in grain), grain
     # Retaking a low-detail scan replaces only that page. The previous
     # image is still available after the replacement has been rendered.
     page.evaluate("""async () => {

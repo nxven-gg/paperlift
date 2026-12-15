@@ -957,9 +957,9 @@ const Scan = (() => {
       ctx.drawImage(source,0,0,output.width,output.height);
       return output;
     }
-    const map = model && Flatten.prepare(model,width,height);
+    const map = model && Flatten.prepare(model,width,height,inset);
     const lines = !!map?.rows;
-    const grid = !!map?.offsets;
+    const grid = model?.kind==='grid';
     const surface = !!map && !lines && !grid;
     const columns = Float64Array.from({length:width},(_,x)=>inset+(x+.5)/width*(1-2*inset));
     const warp=autoFlatten && !map && ruledWarp(source,points,midpoints,width,height);
@@ -969,6 +969,8 @@ const Scan = (() => {
       const row = inset+(y+.5)/output.height*(1-2*inset);
       const baseline = lines ? map.rows[y] : row, slope = lines ? map.shifts[y] : 0;
       const bow = lines ? map.curves[y] : 0;
+      const lower = grid && map.y.lower[y], upper = grid && map.y.upper[y];
+      const ty = grid && map.y.fraction[y];
       const fade = Math.min(1,row*16,(1-row)*16);
       const segment=warp ? row*(warp.length-1) : 0, index=Math.floor(segment), mix=segment-index;
       const above=warp && warp[index], below=warp && warp[index+1];
@@ -982,9 +984,12 @@ const Scan = (() => {
             continue;
           }
         } else if (grid) {
-          const t = u-.5;
-          v += t*(map.shifts[y]+t*map.curves[y]);
-          u += map.offsets[x]*map.scales[y];
+          const tx = map.x.fraction[x];
+          const du = map.dx[x]*((1-tx)*map.x.lower[x][y]+tx*map.x.upper[x][y]);
+          u += du;
+          const pos = clamp(x+du*width/(1-2*inset),0,width-1), i = Math.floor(pos);
+          const j = Math.min(width-1,i+1), f = pos-i;
+          v += map.dy[y]*((1-ty)*(lower[i]+(lower[j]-lower[i])*f)+ty*(upper[i]+(upper[j]-upper[i])*f));
         } else if (surface) {
           u = Flatten.coordinate(u,model.left.anchor,model.right.anchor,map.left[y],map.right[y]);
           v = Flatten.coordinate(v,model.top.anchor,model.bottom.anchor,map.top[x],map.bottom[x]);
