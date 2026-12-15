@@ -943,6 +943,9 @@ const Scan = (() => {
     }
     if (model?.extra) h *= 1+2*model.extra;
     const smallPhoto = photo && Math.max(w,h)<1200;
+    // Keep thin strokes intact when rectifying phone previews. Use the
+    // faster linear lookup when a full capture has ample samples.
+    const cubic = photo && Math.max(w,h)<2300;
     const scale = Math.min(smallPhoto ? Math.min(2.5,1350/Math.max(w,h)) : 1,
       4608/Math.max(w,h),Math.sqrt(14e6/(w*h)));
     const width = Math.max(1,Math.round(w*scale)), height = Math.max(1,Math.round(h*scale));
@@ -1008,7 +1011,7 @@ const Scan = (() => {
         const sy = clamp(py*source.height-.5,0,source.height-1);
         const ix = Math.floor(sx), iy = Math.floor(sy), fx = sx-ix, fy = sy-iy;
         const tl = (iy*source.width+ix)*4;
-        if (smallPhoto && ix && iy && ix+2<source.width && iy+2<source.height) {
+        if (cubic && ix && iy && ix+2<source.width && iy+2<source.height) {
           cubicSample(input,source.width*4,tl,fx,fy,image.data,at);
           continue;
         }

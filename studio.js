@@ -120,47 +120,74 @@ for (const button of document.querySelectorAll('[data-pe-tool]')) {
 // on shutter press and always run a fresh detection on the captured photo.
 function liveEdges(video) {
   const svg = $('live-crop'), feedback = $('camera-status'), auto = $('auto-snap');
+  const focus = $('focus-guide');
   $('auto-option').hidden = !Processing.supported;
   auto.checked = false;
-  let stopped = false, timer, prior, steady = 0;
+  let stopped = false, timer, prior, steady = 0, scene = 0, movingUntil = 0;
+  function hint(message) {
+    if (feedback.textContent !== message) feedback.textContent = message;
+  }
+  // A detection in the worker belongs to the frame that started it.
+  // Discard it and the visible outline as soon as the page moves.
+  function invalidate() {
+    scene++;
+    movingUntil = performance.now()+160;
+    prior = null;
+    steady = 0;
+    svg.toggleAttribute('hidden',true);
+    hint('Fit the full page in the frame.');
+  }
+  video.addEventListener('paperlift-motion',invalidate);
+  video.addEventListener('resize',invalidate);
   const sample = async () => {
     if (stopped || !Processing.supported) return;
-    if (video.readyState >= 2) {
-      try {
-        const frame = copyImage(video,video.videoWidth,video.videoHeight,400);
-        const crop = await Processing.process(frame,{detect:true});
-        if (stopped) return;
-        const points = crop?.points;
-        const confident = points && !crop.review && points.every(([x,y])=>x>.006 && y>.006 && x<.994 && y<.994);
-        svg.toggleAttribute('hidden',!points);
-        if (points) {
-          const ratio = Math.min(video.clientWidth/frame.width,video.clientHeight/frame.height);
-          svg.style.width = (frame.width*ratio)+'px';
-          svg.style.height = (frame.height*ratio)+'px';
-          svg.querySelector('polygon').setAttribute('points',points.map(([x,y])=>[x*100,y*100].join(',')).join(' '));
-          svg.classList.toggle('uncertain',!confident);
-        }
-        const far = confident && Math.max(...points.map(p=>p[1]))-Math.min(...points.map(p=>p[1]))<.65 &&
-          Math.max(...points.map(p=>p[0]))-Math.min(...points.map(p=>p[0]))<.72;
-        const small = confident && Math.max(video.videoWidth,video.videoHeight)<1500;
-        const stable = confident && !far && prior && points.every(([x,y],i)=>Math.hypot(prior[i][0]-x,prior[i][1]-y)<.016);
-        steady = stable && auto.checked && $('focus-guide').dataset.focus === 'clear' ? steady+1 : 0;
-        prior = points;
-        const hint = !confident ? 'Leave space around all four edges.' :
-          far ? 'Move closer for clearer print. Keep all four edges in view.' :
-          auto.checked && $('focus-guide').dataset.focus === 'blank' ? 'Use Take photo for a blank page.' :
-          auto.checked ? 'Hold still for auto snap.' :
-          small ? 'Low video resolution. Use Device camera for fine print.' : 'Check the outline, then take a photo.';
-        if (feedback.textContent !== hint) feedback.textContent = hint;
-        if (steady >= 3) return captureFrame();
-      } catch { svg.toggleAttribute('hidden',true); }
+    const started = performance.now(), id = scene;
+    try {
+      if (started<movingUntil) return;
+      if (video.readyState < 2) { invalidate(); return; }
+      const w = video.videoWidth, h = video.videoHeight;
+      const frame = copyImage(video,w,h,400);
+      const crop = await Processing.process(frame,{detect:true});
+      if (stopped || id!==scene) return;
+      const points = crop?.points;
+      const confident = points && !crop.review && points.every(([x,y])=>x>.006 && y>.006 && x<.994 && y<.994);
+      svg.toggleAttribute('hidden',!points);
+      if (points) {
+        const ratio = Math.min(video.clientWidth/w,video.clientHeight/h);
+        svg.style.width = (w*ratio)+'px';
+        svg.style.height = (h*ratio)+'px';
+        svg.querySelector('polygon').setAttribute('points',points.map(([x,y])=>[x*100,y*100].join(',')).join(' '));
+        svg.classList.toggle('uncertain',!confident);
+      }
+      const span = axis => Math.max(...points.map(p=>p[axis]))-Math.min(...points.map(p=>p[axis]));
+      const pageWidth = confident && span(0), pageHeight = confident && span(1);
+      const far = pageHeight<.65 && pageWidth<.72;
+      const hd = !$('hd-option').hidden && $('hd-photo').checked;
+      const small = !hd && Math.max(pageWidth*w,pageHeight*h)<1350;
+      const stable = confident && !far && prior && points.every(([x,y],i)=>Math.hypot(prior[i][0]-x,prior[i][1]-y)<.012);
+      const sharp = focus.dataset.focus === 'clear';
+      steady = stable && auto.checked && sharp ? steady+1 : 0;
+      prior = confident ? points : null;
+      hint(!confident ? 'Leave space around all four edges.' :
+        far ? 'Move closer. Keep all four edges in view.' :
+        auto.checked && focus.dataset.focus === 'blank' ? 'Use Take photo for a blank page.' :
+        small ? 'Use Device camera for finer print.' :
+        auto.checked ? 'Hold still for auto snap.' :
+        !sharp ? 'Keep the page flat and evenly lit.' : 'Check the outline, then take a photo.');
+      if (steady>=3) return captureFrame();
+    } catch {
+      if (!stopped) invalidate();
+    } finally {
+      // Pace from the start of the last sample. At most one worker job is in flight.
+      if (!stopped) timer = setTimeout(sample,Math.max(45,200-(performance.now()-started)));
     }
-    if (!stopped) timer = setTimeout(sample,300);
   };
   sample();
   return () => {
     stopped = true;
     clearTimeout(timer);
+    video.removeEventListener('paperlift-motion',invalidate);
+    video.removeEventListener('resize',invalidate);
     svg.toggleAttribute('hidden',true);
   };
 }

@@ -5,7 +5,7 @@
 ## Capture a page
 
 1. Choose **Use camera**, **Upload files**, or drag files onto the scanner. Leave visible space around all four edges of the sheet. **Try a sample** opens a practice page.
-2. A live outline shows the estimated paper boundary on supported browsers. Tap **Take photo** to capture the displayed frame. Optional **Auto snap** waits for a steady outline and a clear focus reading. For full still-photo resolution, choose **Device camera** or upload an original.
+2. A live outline shows the estimated paper boundary on supported browsers. **Take photo** saves the frame at the moment you tap. On supported cameras **HD** also requests a still photo and uses it if the scene matches and the quality checks pass. Turn HD off to skip the wait. For small print you can also choose **Device camera** or upload an original. Optional **Auto snap** waits for a steady outline and two clear focus readings.
 3. Review the result with **Original** and **Zoom**. If a fold or similar-colored surface confused detection, use **Adjust edges**. Drag the corners and the square handles at the curved edges. Moved squares stay pinned. **Full photo** restores all of the source. When the crop is uncertain, confirm it before exporting. A small crop shows the number of pixels captured before enlargement. Use **Retake** on mobile or **Replace photo** on desktop to substitute a higher-resolution original. You can undo the last replacement before adding marks.
 4. **Sharp** is the default for photos of documents. It boosts small print while preserving pen colors. **Clean** gives a softer result. **Receipt** increases contrast on faded thermal print. **Color** preserves the original tones. **Gray** and **B&W** remove color. Change ink strength and fine rotation as needed. Finish geometry changes before placing marks.
 5. Add pages and choose one size and orientation for the whole document. **Fit scan** instead gives each page the proportions of its scan. Choose **Export PDF**, then **Download PDF** or **Share PDF**. The share button appears when the browser can share a PDF file.
@@ -49,6 +49,6 @@ On iPhone or iPad open the site in Safari and use **Share → Add to Home Screen
 
 Serve the repository root with `python -m http.server 8000 --bind 127.0.0.1` and open `http://127.0.0.1:8000/`. GitHub Pages publishes from the root of `main`. Camera access and workers need a secure context or localhost for full functionality. Increment the cache version in `sw.js` when changing deployed files.
 
-Run `python tests/smoke.py` with Playwright, Chromium, WebKit and pypdf installed. The test starts a loopback server and uses synthetic pages. Verify camera permissions and native file sharing on real devices as well.
+Run `python tests/smoke.py` and `python tests/camera-focus.py` with Playwright, Chromium, WebKit and pypdf installed. The tests start a loopback server and use synthetic pages. Verify camera permissions and native file sharing on real devices as well.
 
 Third-party code and data include PDF.js, pdf-lib, Tesseract.js and its English and Malay language data, QRCode Generator, Lucide, Inter and Manrope. See the licenses in `pdf-reader/`, `pdf-tools/`, `ocr/`, `assets/` and `qrcode.LICENSE`.

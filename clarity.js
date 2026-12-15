@@ -156,9 +156,14 @@ globalThis.Clarity = (() => {
     function margin(start,increment) {
       let i = start, run = 0;
       while (run < band*2 && darkest[i] >= 254) { i += increment; run++; }
-      if (!run || run >= band*2 || darkest[i] < 110) return;
-      const inside = Math.max(levels[i+increment],levels[i+2*increment]);
-      if (inside < 125 || inside >= 254) return;
+      if (run >= band*2) return;
+      // The last cell in a deskew wedge often mixes white with shaded
+      // paper. Estimate the paper from inside, even when the illumination
+      // is low. The median ignores a single ink stroke or bright outlier.
+      const a=levels[i+increment], b=levels[i+2*increment], c=levels[i+3*increment];
+      const inside = a+b+c-Math.max(a,b,c)-Math.min(a,b,c);
+      if (inside < 36 || inside >= 254) return;
+      if (!run && !(levels[i]>inside+18 && darkest[i]<inside+12)) return;
       for (let j = 0; j <= run; j++) levels[i-j*increment] = inside;
     }
     if (Math.min(w,h)>12) {
@@ -280,11 +285,15 @@ globalThis.Clarity = (() => {
       const bottom = Math.min(h,(row+1)*side);
       for (let col = 0; col < cols; col++,k++) {
         const right = Math.min(w,(col+1)*side);
+        // A last strip only one or two samples deep may contain entirely
+        // white deskew padding or masked spill. Overlap the preceding
+        // tile so the noise estimate still comes from photographed paper.
+        const x0 = Math.max(0,right-side), y0 = Math.max(0,bottom-side);
         bins.fill(0);
         let n = 0;
-        for (let y = row*side; y < bottom; y++) {
-          for (let x = col*side, i = y*w+x; x < right; x++,i++) {
-            if (edge[i] === SPILL || paper[i] < 48) continue;
+        for (let y = y0; y < bottom; y++) {
+          for (let x = x0, i = y*w+x; x < right; x++,i++) {
+            if (edge[i] === SPILL || paper[i] < 48 || darkest[i] > levels[i]) continue;
             const range = Math.round((levels[i]-darkest[i])*within);
             bins[Math.min(63,Math.max(paper[i]-darkest[i],range))]++;
             n++;
@@ -497,6 +506,33 @@ globalThis.Clarity = (() => {
         for (let j=i-extent; j<=i+extent; j+=stride) keep.fill(1,j-5,j+6);
       }
     }
+    // Fine print can break into separate stems after sharpening. A line
+    // of text spans multiple columns even when none of the individual
+    // letters looks dense. Preserve the row, including punctuation and
+    // faded letters between stronger ones, before testing isolated marks.
+    const strip = new Uint32Array(stride);
+    for (let y=0; y<rows; y++) {
+      const row = (y+6)*stride;
+      for (let x=6; x<cols+6; x++) {
+        const i = row+x;
+        strip[x] = mass[i-stride]+mass[i]+mass[i+stride];
+      }
+      let active=0, total=0;
+      const limit = area*10;
+      for (let x=2; x<cols+10; x++) {
+        active += strip[x]>limit;
+        total += strip[x];
+        if (x>=11) {
+          active -= strip[x-9]>limit;
+          total -= strip[x-9];
+        }
+        // Allow wider spaces between the stems of separate digits.
+        // Require more ink in that case than for a continuous line.
+        const minimum = active<7 ? 310 : 130;
+        if (x<10 || active<6 || total<area*minimum || !strip[x-4]) continue;
+        for (let j=row-stride; j<=row+stride; j+=stride) keep.fill(1,j+x-8,j+x+1);
+      }
+    }
     // A lone page number, checkmark or dash may have too little ink to
     // qualify as a group. Follow connected strokes only in sparse cells.
     // Stop as soon as the mark spans more than a typical dust particle.
@@ -549,6 +585,45 @@ globalThis.Clarity = (() => {
     }
   }
 
+  // The broad page estimate can fill in the centers of small letters.
+  // Track the two deepest ink samples near each character. Weight the
+  // second more heavily so a single bad camera pixel cannot set the tone.
+  function strokeMap({w,h,darkest,paper,edge}) {
+    const level = new Uint8Array(w*h), result = new Uint8Array(w*h);
+    const high = new Uint8Array(w*h), runnerUp = new Uint8Array(w*h);
+    for (let i=0;i<level.length;i++) {
+      if (paper[i]>50 && edge[i]!==SPILL) level[i]=Math.max(0,255-255*darkest[i]/paper[i]);
+    }
+    const radius = Math.max(2,Math.round(Math.min(w,h)*.006));
+    // Two separable passes keep the work bounded on the lighting grid.
+    for (let y=0,i=0;y<h;y++) {
+      for (let x=0;x<w;x++,i++) {
+        let first=0, second=0;
+        const end=i+Math.min(radius,w-1-x);
+        for (let j=i-Math.min(x,radius);j<=end;j++) {
+          const v=level[j];
+          if (v>first) { second=first; first=v; }
+          else if (v>second) second=v;
+        }
+        high[i]=first;
+        runnerUp[i]=second;
+      }
+    }
+    for (let y=0,i=0;y<h;y++) {
+      const up=w*Math.min(radius,y), down=w*Math.min(radius,h-1-y);
+      for (let x=0;x<w;x++,i++) {
+        let first=0, second=0;
+        for (let j=i-up;j<=i+down;j+=w) {
+          const v=high[j];
+          if (v>first) { second=Math.max(first,runnerUp[j]); first=v; }
+          else if (v>second) second=v;
+        }
+        result[i]=(second*3+first)>>2;
+      }
+    }
+    return result;
+  }
+
   const profiles = {
     // Black point scale, minimum, maximum, detail gain, noise floor, curve
     pro:     [.97,.098,.70,.96,.022,.38],
@@ -581,6 +656,7 @@ globalThis.Clarity = (() => {
     const floorMap = color && grainFloor(model);
     if (lowResolution && color && step === 1) paperTone(model);
     const print = color && smallPrint(model,floorMap);
+    const strokes = filter === 'pro' && strokeMap(model);
     const {cols,rows,tiles,stride} = inkMap(model);
     const offsets = new Uint32Array(width), weights = new Float32Array(width);
     const tileX = new Uint16Array(width), tileWeight = new Float32Array(width);
@@ -670,6 +746,23 @@ globalThis.Clarity = (() => {
           const coverage = Math.min(1,Math.max(0,adjusted-noise)*gain/Math.max(.045,inkPoint-noise));
           density = support*(coverage + curve*coverage*(1-coverage)*(2*coverage-1));
         }
+        if (strokes && region!==SOLID_INK && spread<35 && x && y && x+1<width && y+1<height) {
+          // Recover the two sides of a softened stroke before increasing
+          // contrast. The diagonal samples distinguish corners from noise.
+          const ink = ((1-dy)*((1-dx)*strokes[top+left]+dx*strokes[top+right])
+            +dy*((1-dx)*strokes[bottom+left]+dx*strokes[bottom+right]))/255;
+          const diagonal = light[i-width-1]+light[i-width+1]+light[i+width-1]+light[i+width+1];
+          const edgeDetail = (8*detail+diagonal-4*l)/12;
+          const target = Math.min(.80,Math.max(.116,ink*1.27));
+          const rel = (gap+Math.max(-.2*base,Math.min(.24*base,1.6*edgeDetail)))/base;
+          const shape = Math.max(0,Math.min(1,(rel*gain/target-.115)/.885));
+          const sharp = shape*(1+.76*(1-shape)*(2*shape-1));
+          const confidence = Math.min(1,Math.max(0,(ink-.075)*11));
+          // Keep partial pixel coverage in compressed or enlarged photos.
+          // Dense print has enough samples to separate thinner strokes.
+          const blend = lowResolution ? .28 : .84;
+          density += blend*confidence*(sharp-density);
+        }
         if (region === SOLID_INK) density = Math.max(density,1-Math.max(0,l-53)/167);
         else if (l < 35) density = Math.max(density,(35-l)/20);
         if (spread > 34) density = Math.max(density, Math.min(1,(spread-34)/50)*(1-l/245));
@@ -678,7 +771,7 @@ globalThis.Clarity = (() => {
         }
         const tone = 255*(1-Math.min(1,density));
         if (color) {
-          const chroma = Math.min(1,density*4)*1.35;
+          const chroma = Math.min(1,density*4)*(strokes && spread<26 ? .22 : 1.35);
           data[p] = tone + (data[p]-l)*chroma;
           data[p+1] = tone + (data[p+1]-l)*chroma;
           data[p+2] = tone + (data[p+2]-l)*chroma;

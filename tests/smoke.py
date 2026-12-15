@@ -244,6 +244,51 @@ def check_engine(engine, url, output):
     for dust,dot,digit,dash,rule,pen in marks:
         assert dust == 0 and dot == 4 and digit > 8, marks
         assert dash == 12 and rule == 816 and pen == 48, marks
+    # The opening in soft small print can fill in when sharpness is
+    # estimated from an entire tile. Use two rows of blurred loops.
+    strokes = page.evaluate("""() => {
+      const sheet=Scan.canvas(1120,1600), ctx=Scan.pixels(sheet);
+      const image=ctx.createImageData(1120,1600);
+      for (let y=0,i=0;y<1600;y++) for (let x=0;x<1120;x++,i+=4) {
+        const base=109+104/(1+Math.exp((560-x)/34));
+        const d=Math.hypot(x%20-8,(y%24-10)*.8)-2.1;
+        const ink=y>=600 && y<648 ? .34*Math.exp(-d*d/3) : 0;
+        image.data[i]=image.data[i+1]=image.data[i+2]=base*(1-ink);
+        image.data[i+3]=255;
+      }
+      ctx.putImageData(image,0,0);
+      const result=Clarity.enhance(sheet,'pro');
+      return [200,820].map(x=>{
+        const row=Scan.pixels(result).getImageData(x,610,20,1).data;
+        return [row[5*4],row[8*4],row[11*4]];
+      });
+    }""")
+    for left,gap,right in strokes:
+        assert max(left,right) < 90 and gap > 225, strokes
+    # A sliver of white padding left by deskewing a shadowed page
+    # should not create a dark band beside the footer.
+    edge = page.evaluate("""() => {
+      const w=900, h=1275, sheet=Scan.canvas(w,h), ctx=Scan.pixels(sheet);
+      const f=ctx.createImageData(w,h);
+      let seed=712;
+      for (let y=0,i=0;y<h;y++) for(let x=0;x<w;x++,i+=4) {
+        seed=(Math.imul(1664525,seed)+1013904223)>>>0;
+        const paper=99+(seed>>>28)+108/(1+Math.exp((490-x)/20));
+        const padding=Math.max(0,Math.min(1,y-h+1+20*(1-x/w)));
+        f.data[i]=f.data[i+1]=f.data[i+2]=paper+(255-paper)*padding;
+        f.data[i+3]=255;
+      }
+      ctx.putImageData(f,0,0);
+      ctx.fillStyle='#333';ctx.fillRect(46,h-33,140,1);
+      ctx.font='15px Arial';ctx.fillText('Footer / 123.45',46,h-38);
+      return ['pro','clean'].map(filter=>{
+        const result=Clarity.enhance(sheet,filter,'normal',true);
+        const out=Scan.pixels(result);
+        const dark=(x,y,w,h)=>out.getImageData(x,y,w,h).data.filter((v,i)=>!(i%4) && v<165).length;
+        return [dark(230,h-55,194,55),dark(46,h-33,140,1),dark(46,h-55,125,18)];
+      });
+    }""")
+    assert all(noise < 8 and line == 140 and footer > 400 for noise,line,footer in edge), edge
     # Retaking a low-detail scan replaces only that page. The previous
     # image is still available after the replacement has been rendered.
     page.evaluate("""async () => {

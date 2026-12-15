@@ -403,7 +403,10 @@ async function importFiles(files, action = '') {
         if (file.type==='application/pdf' || /\.pdf$/i.test(file.name)) added.push(...await importPdf(file,name));
         else {
           status('Finding page edges…');
-          added.push(await newPage(await loadImage(file),name,file));
+          const image = await loadImage(file);
+          const page = await newPage(image,name,file);
+          if (action==='capture') page.captureQuality = FocusGuide.measure(image);
+          added.push(page);
         }
         firstName ??= name;
       }
@@ -542,14 +545,17 @@ function syncPhotoTip(page) {
   const across = Math.round((side(0,1)+side(3,2))/2);
   const down = Math.round((side(0,3)+side(1,2))/2);
   const limited = Math.max(across,down)<1150 || Math.min(across,down)<(page.detectedCrop?.receipt ? 490 : 725);
-  if (!limited && !page.priorPhoto) return;
+  const soft = page.captureQuality === 'soft' || page.captureQuality === 'dark';
+  if (!limited && !soft && !page.priorPhoto) return;
   tip.hidden = false;
   const mobile = $('phone-camera').hidden;
-  $('source-note').textContent = limited
+  $('source-note').textContent = soft
+    ? 'Small print may be hard to read. Check with Zoom or retake in brighter light.'
+    : limited
     ? 'Original crop is '+across+' × '+down+' px. Check small print with Zoom.'
     : 'Photo replaced. Check the new scan before exporting.';
   $('replace-photo').textContent = mobile ? 'Retake' : 'Replace photo';
-  $('replace-photo').hidden = !limited;
+  $('replace-photo').hidden = !limited && !soft;
   $('restore-photo').hidden = !page.priorPhoto;
 }
 function swapPhoto(page,replacement) {
@@ -593,7 +599,7 @@ for (const id of ['upload','add']) $(id).addEventListener('click', () => pickFil
 for (const id of ['files','capture']) $(id).addEventListener('change', event => {
   const files = Array.from(event.target.files);
   event.target.value = '';
-  importFiles(files,event.target.dataset.action);
+  importFiles(files,id==='capture' ? 'capture' : event.target.dataset.action);
 });
 for (const type of ['dragenter','dragover']) $('drop').addEventListener(type,event => {
   if (!event.dataTransfer.types.includes('Files')) return;
@@ -737,7 +743,7 @@ function syncMode() {
   $('ink-strength').disabled = !filter || filter === 'color';
   $('compare').hidden = editing;
   $('filter-hint').textContent = ({
-    pro: 'Darkens small print and clears shadows while keeping ink colors.',
+    pro: 'Sharpens small print and reduces shadows. Check fine details with Zoom.',
     clean: 'Balances shadows and keeps pen colors. Try Receipt for faded print.',
     receipt: 'Restores faded print. Choose Fit scan to keep the receipt long and narrow.',
     color: 'Keeps the original colors and shading.',
@@ -780,7 +786,75 @@ const dialog = $('camera-dialog'), video = $('video');
 let stopFocusGuide, stopEdges;
 let cameraCapture;
 let cameraFallback = 'capture';
+let stillCamera;
+function prepareStill(track) {
+  if (typeof ImageCapture !== 'function' || !ImageCapture.prototype.takePhoto) return;
+  try {
+    const camera = new ImageCapture(track);
+    stillCamera = {camera};
+    $('hd-option').hidden = false;
+    // Ask the camera driver for the largest supported still. Omit the
+    // dimensions when a very large sensor could exhaust mobile memory.
+    camera.getPhotoCapabilities?.().then(caps=>{
+      if (stillCamera?.camera !== camera) return;
+      const width = caps.imageWidth?.max, height = caps.imageHeight?.max;
+      if (width && height && width*height<=20000000) stillCamera.settings = {imageWidth:width,imageHeight:height};
+    }).catch(()=>{});
+  } catch { /* A live video track alone is enough for instant capture. */ }
+}
+
+// Test that the camera still depicts the scene at the tap. Some drivers
+// deliver it after the user has already moved. Compare small normalized
+// thumbnails so automatic exposure changes do not make a new scene.
+function sameScene(frame,photo) {
+  if ((frame.width<frame.height)!==(photo.width<photo.height)) return false;
+  const thumbnail = Scan.canvas(32,32), ctx = Scan.pixels(thumbnail);
+  ctx.imageSmoothingQuality = 'high';
+  const sample = image=>{
+    ctx.drawImage(image,0,0,32,32);
+    return ctx.getImageData(0,0,32,32).data;
+  };
+  const a=sample(frame), b=sample(photo);
+  let x=0, y=0, xx=0, yy=0, xy=0;
+  for (let i=1;i<a.length;i+=4) {
+    x+=a[i]; y+=b[i]; xx+=a[i]*a[i]; yy+=b[i]*b[i]; xy+=a[i]*b[i];
+  }
+  const n=a.length/4;
+  const vx=xx-x*x/n, vy=yy-y*y/n;
+  if (vy<9*n) return vx<9*n;
+  return xy-x*y/n > .58*Math.sqrt(vx*vy);
+}
+
+async function selectStill(still,frame,attempt) {
+  let timer;
+  try {
+    const {camera,settings}=still;
+    const file=await Promise.race([
+      camera.takePhoto(settings),
+      new Promise(resolve=>{timer=setTimeout(resolve,1800);})
+    ]);
+    if (!file?.size || attempt!==state.cameraAttempt) return;
+    const photo=await loadImage(file);
+    if (attempt!==state.cameraAttempt || photo.width*photo.height<frame.width*frame.height*.95 ||
+        !sameScene(frame,photo)) return;
+    const quality=FocusGuide.measure(photo);
+    if (quality!=='clear' && FocusGuide.measure(frame)==='clear') {
+      // A high-resolution sensor can spread an edge over more pixels.
+      // Compare at the live frame's scale before turning the still down.
+      if (photo.width <= frame.width) return;
+      const matched = copyImage(photo,photo.width,photo.height,Math.max(frame.width,frame.height));
+      const comparable = FocusGuide.measure(matched);
+      matched.width = matched.height = 1;
+      if (comparable!=='clear') return;
+    }
+    return {photo,file};
+  } catch { /* Preserve the exact tap frame on unsupported or busy cameras. */ }
+  finally { clearTimeout(timer); }
+}
 function releaseCamera() {
+  stillCamera = null;
+  $('hd-option').hidden = true;
+  $('native-camera').disabled = $('hd-photo').disabled = false;
   $('auto-option').hidden = true;
   $('auto-snap').checked = false;
   stopEdges?.();
@@ -820,6 +894,7 @@ async function camera(onCapture, fallback = 'capture') {
           releaseCamera();
           $('camera-status').textContent = 'Camera disconnected. Open the device camera to take a photo.';
         }, {once:true});
+        prepareStill(track);
         $('take').disabled = false;
         $('camera-status').textContent = 'Fit the full page in the frame.';
         stopFocusGuide = FocusGuide.start(video, $('focus-guide'));
@@ -868,14 +943,36 @@ async function captureFrame() {
     return;
   }
   const receivePhoto = cameraCapture;
+  const attempt = state.cameraAttempt;
+  const hd = stillCamera && $('hd-photo').checked;
+  let file;
+  if (hd) {
+    $('take').disabled = $('native-camera').disabled = $('hd-photo').disabled = true;
+    const pending = selectStill(stillCamera,source,attempt);
+    stopEdges?.();
+    stopFocusGuide?.();
+    stopEdges = stopFocusGuide = null;
+    video.pause();
+    $('camera-status').textContent = 'Saving photo…';
+    const still = await pending;
+    if (attempt !== state.cameraAttempt || !dialog.open) return;
+    if (still) {
+      source.width = source.height = 1;
+      source = still.photo;
+      file = still.file;
+    }
+  }
   closeCamera();
   if (receivePhoto) { receivePhoto(source); return; }
   setBusy(true);
   status('Photo taken. Straightening page…');
   try {
     await nextFrame();
-    append([await newPage(source,'Camera photo')]);
-    status('Camera photo added.');
+    const quality = FocusGuide.measure(source);
+    const page = await newPage(source,'Camera photo',file);
+    page.captureQuality = quality;
+    append([page]);
+    status(file ? 'HD photo added.' : hd ? 'Saved the frame from your tap.' : 'Camera photo added.');
   } catch {
     status('Could not process the photo. Try taking it again.');
   } finally {
