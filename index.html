@@ -115,6 +115,11 @@
                 <button id="apply-look" class="subtle" hidden>Apply filter to all</button>
               </div>
               <p id="filter-hint" class="helper"></p>
+              <div id="source-tip" hidden>
+                <span id="source-note"></span>
+                <button id="replace-photo" type="button">Replace photo</button>
+                <button id="restore-photo" type="button" hidden>Undo</button>
+              </div>
             </div>
             <div id="annotation-tools" aria-label="PDF editing tools"></div>
             <div id="rebuild-controls" hidden><button id="rebuild" data-icon="scan-text">Make searchable PDF</button></div>
@@ -157,13 +162,14 @@
     <footer><span data-icon="shield-check">Scans and PDF tools run on this device.</span><button class="text-button" id="guide-link">Scanning tips</button></footer>
     <p id="status" class="status" role="status" aria-live="polite"></p>
     <input id="files" type="file" accept="image/*,application/pdf,.pdf" multiple hidden>
+    <input id="replacement" type="file" accept="image/*" hidden>
     <input id="capture" type="file" accept="image/*" capture="environment" hidden>
     <dialog id="guide" aria-labelledby="guide-title">
       <div class="panel-head"><h2 id="guide-title">Get a clearer scan</h2><form method="dialog"><button aria-label="Close" data-icon="x"></button></form></div>
-      <div class="guide-language"><button class="text-button" id="guide-language" lang="ms">Bahasa Melayu</button></div>
+      <div class="guide-language"><small>Paperlift 2026.12.16.2</small><button class="text-button" id="guide-language" lang="ms">Bahasa Melayu</button></div>
       <div class="dialog-body guide-content" id="english-tips">
         <h3 data-icon="camera">Fit the whole page</h3>
-        <p>Leave a strip of contrasting background around all four sides. Hold your phone parallel to the paper and keep fingers off the text.</p>
+        <p>Leave a strip of contrasting background around all four sides. Hold your phone parallel to the paper. For small print choose <b>Device camera</b> for a still photo. Check the numbers with <b>Zoom</b>.</p>
         <h3 data-icon="receipt-text">Bent or faded receipts</h3>
         <p>Keep both ends in view. Receipt boosts faded print. Leave Flatten curves on to level uneven rows. Choose Fit scan to save a long receipt without wide margins.</p>
         <h3 data-icon="notebook-pen">Handwriting, folds and tables</h3>
@@ -174,7 +180,7 @@
       </div>
       <div class="dialog-body guide-content" id="malay-tips" lang="ms" hidden>
         <h3 data-icon="camera">Pastikan seluruh halaman kelihatan</h3>
-        <p>Letakkan kertas di atas permukaan yang berbeza warna. Pastikan keempat-empat bucu kelihatan. Pegang telefon selari dengan kertas dan elakkan jari menutup tulisan.</p>
+        <p>Letakkan kertas di atas permukaan yang berbeza warna. Pastikan keempat-empat bucu kelihatan. Pegang telefon selari dengan kertas. Untuk tulisan kecil, pilih <b>Device camera</b> bagi mengambil gambar. Semak nombor dengan <b>Zoom</b>.</p>
         <h3 data-icon="receipt-text">Resit berkedut atau pudar</h3>
         <p>Pastikan kedua-dua hujung resit kelihatan. Pilih <b>Receipt</b> untuk tulisan pudar. Biarkan <b>Flatten curves</b> dihidupkan untuk meluruskan baris yang senget. Untuk resit panjang, pilih <b>Fit scan</b> supaya ruang putih di sisi lebih kecil.</p>
         <h3 data-icon="notebook-pen">Tulisan tangan, lipatan dan jadual</h3>
@@ -219,7 +225,7 @@
       </div>
       <p id="focus-guide" aria-live="polite"></p>
       <div class="camera-feedback"><p id="camera-status" role="status"></p><label class="checkbox" id="auto-option"><input id="auto-snap" type="checkbox"> Auto snap</label></div>
-      <div class="buttons camera-buttons"><button id="native-camera">Open device camera</button><button id="take" class="primary" data-icon="camera" disabled>Take photo</button></div>
+      <div class="buttons camera-buttons"><button id="native-camera">Device camera<small>For fine print</small></button><button id="take" class="primary" data-icon="camera" disabled>Take photo</button></div>
     </dialog>
   </main>
   <main id="phone-sender" hidden>

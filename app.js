@@ -26,6 +26,7 @@ async function detectCrop(source) {
 async function newPage(source, name, file) {
   const crop = await detectCrop(source);
   const page = pageFromImage(source, name, crop?.points ?? Scan.box());
+  page.photoSize = {width:source.width,height:source.height};
   page.cropping = !crop || crop.review;
   page.autoCrop = Boolean(crop);
   if (crop) page.mids = crop.mids;
@@ -57,7 +58,7 @@ function originalView(page) {
 function renderOptions(page) {
   return {points:page.points, mids:page.mids, automatic:!!page.autoCrop,
     receipt:!!page.autoCrop && !!page.detectedCrop?.receipt, digital:page.digital && !page.autoCrop,
-    flatten:page.flatten !== false, angle:page.fineAngle || 0, filter:page.filter, rotation:page.rotation, strength:page.inkStrength};
+    photo:!!page.photoSize, flatten:page.flatten !== false, angle:page.fineAngle || 0, filter:page.filter, rotation:page.rotation, strength:page.inkStrength};
 }
 
 // One preview and one export render at most. Ignore late results from a previous
@@ -528,6 +529,60 @@ function setPoints(page, points, mids = Scan.edgeMidpoints(points), autoCrop = f
   });
 });
 
+// Measure the photographed crop before any interpolation. A large output
+// canvas does not mean the original camera captured the letters in detail.
+function syncPhotoTip(page) {
+  const tip = $('source-tip');
+  tip.hidden = true;
+  if (!page?.photoSize || page.cropping || PaperEditor.hasAnnotations(page)) return;
+  const {width,height} = page.photoSize;
+  const side = (i,j) => Math.hypot((page.points[i][0]-page.points[j][0])*width,
+    (page.points[i][1]-page.points[j][1])*height);
+  const across = Math.round((side(0,1)+side(3,2))/2);
+  const down = Math.round((side(0,3)+side(1,2))/2);
+  const limited = Math.max(across,down)<1150 || Math.min(across,down)<(page.detectedCrop?.receipt ? 490 : 725);
+  if (!limited && !page.priorPhoto) return;
+  tip.hidden = false;
+  const mobile = $('phone-camera').hidden;
+  $('source-note').textContent = limited
+    ? 'Original crop is '+across+' × '+down+' px. Check small print with Zoom.'
+    : 'Photo replaced. Check the new scan before exporting.';
+  $('replace-photo').textContent = mobile ? 'Retake' : 'Replace photo';
+  $('replace-photo').hidden = !limited;
+  $('restore-photo').hidden = !page.priorPhoto;
+}
+function swapPhoto(page,replacement) {
+  const index = state.pages.indexOf(page);
+  if (index<0 || state.selected!==page || PaperEditor.hasAnnotations(page)) return;
+  state.pages[index] = replacement;
+  showPage(replacement);
+}
+$('replace-photo').onclick = () => {
+  const picker = $('replacement');
+  if ($('phone-camera').hidden) picker.setAttribute('capture','environment');
+  else picker.removeAttribute('capture');
+  picker.click();
+};
+$('replacement').onchange = async event => {
+  const file = event.target.files[0], page = state.selected;
+  event.target.value = '';
+  if (!file || !page || state.busy || PaperEditor.hasAnnotations(page)) return;
+  setBusy(true);
+  try {
+    const next = await newPage(await loadImage(file),page.name,file);
+    // One undo level, with the old page kept intact on cancel or failure.
+    next.priorPhoto = page;
+    delete page.priorPhoto;
+    swapPhoto(page,next);
+  } catch {
+    status('Could not open this photo. Your previous scan is still here.');
+  } finally { setBusy(false); }
+};
+$('restore-photo').onclick = () => {
+  const page = state.selected;
+  if (page?.priorPhoto) swapPhoto(page,page.priorPhoto);
+};
+
 function pickFiles(action = '') {
   $('files').dataset.action = action;
   $('files').accept = action === 'photos' ? 'image/*' : 'image/*,application/pdf,.pdf';
@@ -675,6 +730,7 @@ function syncMode() {
   flatten.closest('label').hidden = !state.selected || !!(state.selected.digital && !state.selected.autoCrop);
   flatten.checked = state.selected?.flatten !== false;
   flatten.disabled = !state.selected || PaperEditor.hasAnnotations(state.selected);
+  syncPhotoTip(state.selected);
   $('ink-strength').value = state.selected?.inkStrength ?? 'normal';
   const filter = state.selected?.filter;
   $('ink-strength').disabled = !filter || filter === 'color';

@@ -200,3 +200,6 @@ footer .icon{width:17px;height:17px}
  .tool-card{padding:12px}
  .tool-copy strong{font-size:.88rem}
 }
+.app-update{position:fixed;z-index:12;bottom:calc(5.25rem + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 2rem);box-sizing:border-box;display:flex;align-items:center;gap:12px;padding:10px 14px;border:1px solid #d3d7ea;border-radius:12px;background:#fff;color:#25223c;box-shadow:0 4px 22px #23204426;font-size:.9rem;line-height:1.4}
+.app-update button{flex:none;color:#4339b4}
+body:has(dialog[open]) .app-update,body.busy .app-update{display:none}

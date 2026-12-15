@@ -216,7 +216,12 @@ body.tools-only.has-pages footer{display:flex}
  .camera-buttons button{min-height:42px;font-size:.835rem}
 }
 
-.guide-language{padding:4px 22px 0}
+.guide-language{display:flex;align-items:center;justify-content:space-between;padding:4px 22px 0;color:var(--muted)}
+#native-camera{display:grid;gap:1px;padding-block:7px;line-height:1.2}
+#native-camera small{font-weight:450;color:var(--muted);font-size:.75rem}
+#source-tip{display:flex;width:100%;gap:8px;align-items:center;flex-wrap:wrap;background:#f3f4fc;border-radius:12px;padding:10px 12px;font-size:.835rem;color:#343757;line-height:1.5}
+#source-note{flex:1 1 175px}
+#source-tip button{min-height:40px;padding:7px 11px;font-size:.84rem;color:var(--accent)}
 #guide .dialog-body{padding-top:8px}
 .ocr-option{display:grid;gap:6px}
 .ocr-option select{width:100%}

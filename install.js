@@ -4,7 +4,43 @@
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const android = /Android/i.test(navigator.userAgent);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(()=>{}));
+    const workers = navigator.serviceWorker;
+    let registration, lastCheck = 0, notice;
+    function showUpdate() {
+      if (notice || location.hash.startsWith('#phone=')) return;
+      notice = document.createElement('aside');
+      notice.className = 'app-update';
+      notice.setAttribute('aria-label','App update');
+      const text = document.createElement('span');
+      text.setAttribute('role','status');
+      text.textContent = 'An update is ready. Save your work, then close and reopen Paperlift.';
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.textContent = 'Dismiss';
+      close.onclick = () => notice.remove();
+      notice.append(text,close);
+      document.body.append(notice);
+    }
+    workers.addEventListener('message',event => {
+      if (event.data?.type === 'paperlift:update-ready' && event.source === workers.controller) showUpdate();
+    });
+    function currentRelease() {
+      workers.controller?.postMessage({type:'paperlift:check-release'});
+    }
+    workers.addEventListener('controllerchange',currentRelease);
+    function check() {
+      currentRelease();
+      if (!registration || document.hidden || Date.now() - lastCheck < 60_000) return;
+      lastCheck = Date.now();
+      registration.update().catch(() => {});
+    }
+    workers.register('./sw.js',{updateViaCache:'none'}).then(value => {
+      registration = value;
+      check();
+    }).catch(() => {});
+    window.addEventListener('pageshow',check);
+    window.addEventListener('online',check);
+    document.addEventListener('visibilitychange',() => { if (!document.hidden) check(); });
   }
   if (installed || location.hash.startsWith('#phone=')) return;
   button.hidden = false;

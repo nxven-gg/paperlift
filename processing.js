@@ -13,18 +13,18 @@ const Processing = (() => {
     }
     const {points,mids,automatic,receipt,angle,filter,rotation,strength,digital} = options;
     const flatten = !digital && (options.flatten ?? automatic);
-    const key = options.imageId && JSON.stringify([options.imageId,points,mids,angle,automatic,receipt,flatten,digital]);
+    const key = options.imageId && JSON.stringify([options.imageId,points,mids,angle,automatic,receipt,flatten,digital,options.photo]);
     let aligned = key && key === lastSheet?.key ? lastSheet.image : null;
     clearTimeout(expiry);
     lastSheet = null;
     if (!aligned) {
       const model = flatten ? Flatten.analyze(source,points,mids,receipt) : null;
       const sheet = Scan.straighten(source,points,mids,automatic && !receipt ? .004 : 0,
-        flatten && automatic && !receipt,model);
+        flatten && automatic && !receipt,model,!digital && (automatic || options.photo));
       // The internal frame or baselines already establish the orientation.
       aligned = Scan.deskew(sheet,angle,!digital && !model);
     }
-    const result = Scan.finish(aligned,filter,rotation,strength);
+    const result = Scan.finish(aligned,filter,rotation,strength,!digital && Math.max(source.width,source.height)<1550);
     // The result itself transfers ownership to the browser and detaches.
     if (key && aligned !== result && aligned.width*aligned.height <= 2800000) {
       lastSheet = {key,image:aligned};

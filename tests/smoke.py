@@ -126,6 +126,73 @@ def check_engine(engine, url, output):
       });
     }""")
     assert min(left) > 10 and max(left) - min(left) <= 3, left
+    # A vertical divider crosses the center, so detecting the table by
+    # searching only along the middle column would miss every row.
+    result = page.evaluate("""async () => {
+      const src=Scan.canvas(440,640), ctx=Scan.pixels(src);
+      const shadow=ctx.createLinearGradient(100,0,187,0);
+      shadow.addColorStop(0,'#858585');
+      shadow.addColorStop(1,'#c8c8c8');
+      ctx.fillStyle=shadow;
+      ctx.fillRect(0,0,440,640);
+      ctx.strokeStyle='#373737';
+      ctx.beginPath();
+      for (const y of [210,263,291,415]) {
+        ctx.moveTo(15,y-5);
+        ctx.quadraticCurveTo(220,y+4,425,y+5);
+      }
+      for (const x of [15,87,220,289,365,425]) {
+        const dy=(x-220)*.024;
+        ctx.moveTo(x-1,210+dy);
+        ctx.lineTo(x+1,291+dy);
+      }
+      ctx.stroke();
+      ctx.fillStyle='#a2a2a2';
+      ctx.font='7px sans-serif';
+      ctx.fillText('23.50',311,282);
+      const points=Scan.box(), mids=Scan.edgeMidpoints(points);
+      const model=Flatten.analyze(src,points,mids,false);
+      const image=await Processing.process(src,{filter:'pro',points,mids,automatic:true,rotation:0,angle:0});
+      const {width:w,height:h}=image;
+      const data=Scan.pixels(image).getImageData(0,0,w,h).data;
+      const samples=[.1,.28,.59,.75,.91].map(x=>{
+        let peak=0, pos=0;
+        for(let y=Math.floor(.31*h);y<.35*h;y++){
+          const ink=255-data[(y*w+Math.floor(x*w))*4];
+          peak+=ink;
+          pos+=y*ink;
+        }
+        return pos/peak;
+      });
+      let count=0;
+      for(let y=Math.floor(.422*h);y<.445*h;y++) {
+        for(let x=Math.floor(.692*w);x<.76*w;x++) count+=data[(y*w+x)*4]<165;
+      }
+      return [model?.kind,Math.max(...samples)-Math.min(...samples),count];
+    }""")
+    assert result[0] == 'grid' and result[1] < 3 and result[2] > 16, result
+    # Retaking a low-detail scan replaces only that page. The previous
+    # image is still available after the replacement has been rendered.
+    page.evaluate("""async () => {
+      const photo=Scan.canvas(500,720), ctx=Scan.pixels(photo);
+      ctx.fillStyle='#601020'; ctx.fillRect(0,0,500,720);
+      ctx.fillStyle='#eee'; ctx.fillRect(32,25,436,655);
+      const test=await newPage(photo,'test');
+      window.firstTest=test;
+      append([test]);
+    }""")
+    page.wait_for_selector('#replace-photo')
+    with page.expect_file_chooser() as picker:
+        page.click('#replace-photo')
+    picker.value.set_files(ROOT / 'app-192.png')
+    page.wait_for_function('state.selected !== window.firstTest && !state.busy')
+    if page.is_visible('#apply'):
+        page.click('#apply')
+    page.wait_for_function('state.selected?.preview?.image')
+    page.click('#restore-photo')
+    page.wait_for_function('state.pages.length===1 && state.selected === window.firstTest')
+    page.click('#close-document')
+    page.click('#discard button[value=close]')
     page.click('#demo')
     page.wait_for_function("state.selected?.preview?.image && !state.busy")
     assert page.is_checked('#flatten')

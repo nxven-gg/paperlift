@@ -431,7 +431,11 @@ const Scan = (() => {
         m=last-c;
       }
       // A consensus well inside the initial hull is often an inset frame.
-      if (Math.min(c,c+m)>2.3 || c+c+m>5) return {ends:[[x,y],[a,b]],nx,ny,bend:0,hits:0};
+      // An object touching just one corner (desk fabric, a phone case)
+      // can pull the hull outward. Trust the long, continuous paper edge
+      // if one end agrees with the hull and the other converges towards it.
+      const tapered = hits>=32 && Math.abs(m)<length*.16 && Math.abs(Math.min(c,c+m))<2.3;
+      if (Math.min(c,c+m)>2.3 || (c+c+m>5 && !tapered)) return {ends:[[x,y],[a,b]],nx,ny,bend:0,hits:0};
       const ends=[[x+c*nx,y+c*ny],[a+(c+m)*nx,b+(c+m)*ny]];
       return {ends,nx,ny,bend,hits};
     });
@@ -901,7 +905,28 @@ const Scan = (() => {
     return maps;
   }
 
-  function straighten(source, points, midpoints, inset = 0, autoFlatten = false, model = null) {
+  // A bilinear lookup at a half pixel can erase a one-pixel stroke.
+  // Use a separable cubic kernel for small captures. Clamp overshoot at
+  // high contrast edges to avoid ringing around type and thin rules.
+  function cubicSample(data,stride,at,dx,dy,out,pos) {
+    const xx=dx*dx, yy=dy*dy;
+    const a=-.5*dx*(1-dx)*(1-dx), b=1+xx*(1.5*dx-2.5);
+    const d=-.5*xx*(1-dx), c=1-a-b-d;
+    const e=-.5*dy*(1-dy)*(1-dy), f=1+yy*(1.5*dy-2.5);
+    const k=-.5*yy*(1-dy), g=1-e-f-k;
+    for (let i=at;i<at+3;i++) {
+      const first=i-stride, next=i+stride, last=next+stride;
+      const value=e*(a*data[first-4]+b*data[first]+c*data[first+4]+d*data[first+8])
+        + f*(a*data[i-4]+b*data[i]+c*data[i+4]+d*data[i+8])
+        + g*(a*data[next-4]+b*data[next]+c*data[next+4]+d*data[next+8])
+        + k*(a*data[last-4]+b*data[last]+c*data[last+4]+d*data[last+8]);
+      out[pos++]=clamp(value,Math.min(data[i],data[i+4],data[next],data[next+4]),
+        Math.max(data[i],data[i+4],data[next],data[next+4]));
+    }
+    out[pos]=255;
+  }
+
+  function straighten(source, points, midpoints, inset = 0, autoFlatten = false, model = null, photo = false) {
     const distance = ([x,y],[a,b]) => Math.hypot((x-a)*source.width,(y-b)*source.height);
     let w = Math.max(distance(points[0],points[1]),distance(points[3],points[2]));
     let h = Math.max(distance(points[0],points[3]),distance(points[1],points[2]));
@@ -917,12 +942,14 @@ const Scan = (() => {
       else h = Math.min(h*1.35,w/aspect);
     }
     if (model?.extra) h *= 1+2*model.extra;
-    const scale = Math.min(1,4608/Math.max(w,h),Math.sqrt(14e6/(w*h)));
+    const smallPhoto = photo && Math.max(w,h)<1200;
+    const scale = Math.min(smallPhoto ? Math.min(2.5,1350/Math.max(w,h)) : 1,
+      4608/Math.max(w,h),Math.sqrt(14e6/(w*h)));
     const width = Math.max(1,Math.round(w*scale)), height = Math.max(1,Math.round(h*scale));
     const neutral = edgeMidpoints(points);
     const bends = neutral.map(([x,y],i) => [(midpoints?.[i]?.[0] ?? x)-x,(midpoints?.[i]?.[1] ?? y)-y]);
     const curved = bends.some(([x,y]) => Math.abs(x)+Math.abs(y) > 1e-6);
-    const full = !model && !curved && points.every(([x,y],i) => x === [0,1,1,0][i] && y === [0,0,1,1][i]);
+    const full = !smallPhoto && !model && !curved && points.every(([x,y],i) => x === [0,1,1,0][i] && y === [0,0,1,1][i]);
     if (full && width === source.width && height === source.height) return source;
     const output = canvas(width,height), ctx = pixels(output);
     if (full) {
@@ -932,7 +959,8 @@ const Scan = (() => {
     }
     const map = model && Flatten.prepare(model,width,height);
     const lines = !!map?.rows;
-    const surface = !!map && !lines;
+    const grid = !!map?.offsets;
+    const surface = !!map && !lines && !grid;
     const columns = Float64Array.from({length:width},(_,x)=>inset+(x+.5)/width*(1-2*inset));
     const warp=autoFlatten && !map && ruledWarp(source,points,midpoints,width,height);
     const image = ctx.createImageData(output.width,output.height);
@@ -953,6 +981,10 @@ const Scan = (() => {
             image.data[at]=image.data[at+1]=image.data[at+2]=image.data[at+3]=255;
             continue;
           }
+        } else if (grid) {
+          const t = u-.5;
+          v += t*(map.shifts[y]+t*map.curves[y]);
+          u += map.offsets[x]*map.scales[y];
         } else if (surface) {
           u = Flatten.coordinate(u,model.left.anchor,model.right.anchor,map.left[y],map.right[y]);
           v = Flatten.coordinate(v,model.top.anchor,model.bottom.anchor,map.top[x],map.bottom[x]);
@@ -971,6 +1003,10 @@ const Scan = (() => {
         const sy = clamp(py*source.height-.5,0,source.height-1);
         const ix = Math.floor(sx), iy = Math.floor(sy), fx = sx-ix, fy = sy-iy;
         const tl = (iy*source.width+ix)*4;
+        if (smallPhoto && ix && iy && ix+2<source.width && iy+2<source.height) {
+          cubicSample(input,source.width*4,tl,fx,fy,image.data,at);
+          continue;
+        }
         const tr = ix+1 < source.width ? tl+4 : tl;
         const bl = iy+1 < source.height ? tl+source.width*4 : tl;
         const br = bl+tr-tl;
@@ -1038,8 +1074,8 @@ const Scan = (() => {
     return output;
   }
 
-  function finish(source, filter, rotation, strength = 'normal') {
-    const page = filter === 'color' ? source : Clarity.enhance(source,filter,strength);
+  function finish(source, filter, rotation, strength = 'normal', lowResolution = false) {
+    const page = filter === 'color' ? source : Clarity.enhance(source,filter,strength,lowResolution);
     if (rotation % 360 === 0) return page;
     const sideways = rotation % 180 !== 0;
     const output = canvas(sideways ? page.height : page.width, sideways ? page.width : page.height);

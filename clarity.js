@@ -229,7 +229,87 @@ globalThis.Clarity = (() => {
     }
     reduceCreases(levels,paper,w,h,true);
     reduceCreases(levels,paper,w,h,false);
-    return {w,h,step,paper,fine,edge,darkest};
+    return {w,h,step,paper,fine,edge,darkest,levels};
+  }
+
+  // In a reduced photo a bright JPEG fringe around a glyph can be
+  // lighter than the actual paper. A local upper quantile keeps this
+  // fringe from becoming a gray box around the text after normalization.
+  function paperTone({w,h,paper,levels,edge}) {
+    const bins = new Int32Array(256);
+    const radius = Math.max(4,Math.round(Math.min(w,h)*.014));
+    for (let y=0,k=0;y<h;y++) {
+      const a=Math.max(0,y-radius)*w, b=Math.min(h,y+radius+1)*w;
+      bins.fill(0);
+      for (let x=0;x<radius && x<w;x++) {
+        for (let i=a+x;i<b;i+=w) bins[levels[i]]++;
+      }
+      let tone=0, below=0;
+      for (let x=0;x<w;x++,k++) {
+        if (x>radius) for (let i=a+x-radius-1;i<b;i+=w) {
+          bins[levels[i]]--;
+          below-=levels[i]<tone;
+        }
+        if (x+radius<w) for (let i=a+x+radius;i<b;i+=w) {
+          bins[levels[i]]++;
+          below+=levels[i]<tone;
+        }
+        const target=(b-a)/w*(Math.min(w,x+radius+1)-Math.max(0,x-radius))*.69;
+        while (tone>0 && below>=target) below-=bins[--tone];
+        while (tone<255 && below+bins[tone]<target) below+=bins[tone++];
+        if (!edge[k]) paper[k]=Math.max(paper[k]*.80,Math.min(paper[k],tone));
+      }
+    }
+  }
+
+  // A small amount in a table may be much paler than the lines around it.
+  // Measure the contrast within clusters of short strokes independently of
+  // the page black point. Require detail on both axes so a shadow boundary
+  // or an isolated speck cannot be treated like a printed word.
+  function smallPrint({w,h,paper,levels,edge}) {
+    const stride = Math.max(5,Math.round(Math.min(w,h)*.013));
+    const cols = Math.ceil(w/stride), rows = Math.ceil(h/stride);
+    const evidence = new Float32Array(cols*rows), contrast = new Float32Array(cols*rows);
+    const histogram = new Int32Array(128);
+    for (let y = 0, k = 0; y < h; y += stride) {
+      const top = Math.max(1,y-stride), bottom = Math.min(h-1,y+2*stride);
+      for (let x = 0; x < w; x += stride, k++) {
+        const left = Math.max(1,x-stride), right = Math.min(w-1,x+2*stride);
+        histogram.fill(0);
+        let horizontal = 0, vertical = 0, n = 0;
+        for (let v = top; v < bottom; v++) {
+          for (let i = v*w+left; i < v*w+right; i++) {
+            const p = paper[i], l = levels[i], gap = p-l;
+            if (gap < 4 || p < 50 || edge[i] === SPILL) continue;
+            const t = Math.max(5,p*.032);
+            if (Math.max(levels[i-1],levels[i+1])-l > t) horizontal++;
+            if (Math.max(levels[i-w],levels[i+w])-l > t) vertical++;
+            histogram[Math.min(127,Math.floor(128*gap/p))]++;
+            n++;
+          }
+        }
+        const signals = Math.min(horizontal,vertical);
+        if (signals < 5) continue;
+        let q = 127, tail = Math.max(4,Math.ceil(n*.15));
+        while (q > 0 && (tail -= histogram[q]) > 0) q--;
+        evidence[k] = Math.min(1,(signals-4)/12);
+        contrast[k] = q/128;
+      }
+    }
+    const confidence = new Uint8Array(w*h), level = new Uint8Array(w*h);
+    for (let y = 0, i = 0; y < h; y++) {
+      const v = Math.max(0,Math.min(rows-1,(y+.5)/stride-.5));
+      const a = Math.floor(v)*cols, b = Math.min(a+cols,(rows-1)*cols), dy = v-Math.floor(v);
+      for (let x = 0; x < w; x++,i++) {
+        const u = Math.max(0,Math.min(cols-1,(x+.5)/stride-.5));
+        const l = Math.floor(u), r = Math.min(l+1,cols-1), dx = u-l;
+        confidence[i] = 255*((1-dy)*((1-dx)*evidence[a+l]+dx*evidence[a+r])
+          +dy*((1-dx)*evidence[b+l]+dx*evidence[b+r]));
+        level[i] = 255*((1-dy)*((1-dx)*contrast[a+l]+dx*contrast[a+r])
+          +dy*((1-dx)*contrast[b+l]+dx*contrast[b+r]));
+      }
+    }
+    return {confidence,level};
   }
 
   // Estimate a black point from the darkest strokes in each neighbourhood.
@@ -301,7 +381,7 @@ globalThis.Clarity = (() => {
     bw:      [.87,.12,.62,1,.026,.72]
   };
 
-  function enhance(source, filter, strength = 'normal') {
+  function enhance(source, filter, strength = 'normal', lowResolution = false) {
     const {width,height} = source;
     const output = surface(width,height);
     const context = output.getContext('2d',{willReadFrequently:true});
@@ -319,6 +399,8 @@ globalThis.Clarity = (() => {
     const threshold = floor/gain;
     const model = lighting(data,light,width,height);
     const {w,h,step,paper,fine,edge} = model;
+    if (lowResolution && color) paperTone(model);
+    const print = color && smallPrint(model);
     const {cols,rows,tiles,stride} = inkMap(model);
     const offsets = new Uint32Array(width), weights = new Float32Array(width);
     const tileX = new Uint16Array(width), tileWeight = new Float32Array(width);
@@ -343,7 +425,8 @@ globalThis.Clarity = (() => {
       for (let x = 0; x < width; x++, i++) {
         const p = 4*i, l = light[i];
         const left = offsets[x], dx = weights[x], right = Math.min(w-1,left+1);
-        const region = edge[nearest+(dx < .5 ? left : right)];
+        const at = nearest+(dx < .5 ? left : right);
+        const region = edge[at];
         if (region === SPILL) {
           data[p] = data[p+1] = data[p+2] = 255;
           continue;
@@ -353,7 +436,9 @@ globalThis.Clarity = (() => {
         const spread = color
           ? Math.max(data[p],data[p+1],data[p+2])-Math.min(data[p],data[p+1],data[p+2]) : 0;
         // Most of a page is blank. Skip the fine contrast pass there.
-        if (region !== SOLID_INK && l >= 36 && spread <= 34 && local-l <= Math.max(3.5,threshold*local)) {
+        const weak = print ? Math.min(1, Math.max(0,(.39-print.level[at]/255)*5)) : 0;
+        const text = print ? weak*print.confidence[at]/255 : 0;
+        if (region !== SOLID_INK && l >= 36 && spread <= 34 && local-l <= Math.max(3.5,threshold*local)*(1-.5*text)) {
           data[p] = data[p+1] = data[p+2] = 255;
           continue;
         }
@@ -381,12 +466,28 @@ globalThis.Clarity = (() => {
         const high = (detail-grain)*.74+((a+b+c+d)*.25-l-grain)*.44;
         const adjust = sharpness*boost*high-grain;
         const contrast = (gap+Math.max(-.12*base,Math.min(.16*base,adjust)))/base;
-        const support = Math.min(1, Math.max(0, (contrast-.215)*8,
+        const support = Math.min(1, Math.max(text, (contrast-.215)*8,
           (Math.max(ridge,tight-l)/Math.max(4,gap)-.37)*2.35));
-        const noise = Math.max(threshold,4.35/base);
-        const coverage = Math.min(1,Math.max(0,contrast-noise)*gain/Math.max(.045,black-noise));
-        // Preserve antialiasing with a smooth curve instead of binarising.
-        let density = support*(coverage + curve*coverage*(1-coverage)*(2*coverage-1));
+        const localInk = print ? print.level[at]/255 : 0;
+        let density;
+        if (lowResolution && color) {
+          // Small letters have only a few independent samples per stroke.
+          // Preserve fractional coverage, with a soft shoulder for faint
+          // figures instead of an edge threshold that splits the digits.
+          const target = Math.max(.116,localInk*1.11);
+          const inkPoint = black-text*.96*Math.max(0,black-target);
+          const level = Math.max(.15,Math.min(.68,inkPoint*1.12+.024));
+          const relative = (gap-detail*.52)/base;
+          const coverage = Math.min(1,Math.max(0,(relative-.024)/level*gain));
+          density = coverage*(1.4-.4*coverage);
+          density *= Math.min(1,Math.max(support*.6,density*3.5-.42));
+        } else {
+          const noise = Math.max(threshold,4.35/base)*(1-.5*text);
+          const inkPoint = black-text*.85*Math.max(0,black-Math.max(.105,localInk*1.3));
+          const adjusted = contrast + text*(gap/base-contrast)*.75;
+          const coverage = Math.min(1,Math.max(0,adjusted-noise)*gain/Math.max(.045,inkPoint-noise));
+          density = support*(coverage + curve*coverage*(1-coverage)*(2*coverage-1));
+        }
         if (region === SOLID_INK) density = Math.max(density,1-Math.max(0,l-53)/167);
         else if (l < 35) density = Math.max(density,(35-l)/20);
         if (spread > 34) density = Math.max(density, Math.min(1,(spread-34)/50)*(1-l/245));
