@@ -438,6 +438,117 @@ globalThis.Clarity = (() => {
     return {cols, rows, tiles, stride:side*step};
   }
 
+  // A few grains survive local contrast correction on blank paper.
+  // Measure their surroundings at a consistent scale in preview and export.
+  // Keep the original pixels near print, even if a decimal, accent or dot
+  // is much smaller than the camera noise elsewhere on the page.
+  function clearSpecks(data,width,height,light,{w,step,paper}) {
+    const shortEdge = Math.min(width,height);
+    if (shortEdge < 240) return;
+    const side = Math.max(2,Math.round(shortEdge/180));
+    const cols = Math.ceil(width/side), rows = Math.ceil(height/side);
+    // Six empty cells around the grid keep the neighborhood tests in bounds.
+    const stride = cols+12, size = stride*(rows+12);
+    const mass = new Uint32Array(size), keep = new Uint8Array(size);
+    const area = side*side;
+    // The luminance buffer is free after enhancement. Reuse it as a stroke mask.
+    const strokes = light;
+    for (let y=0; y<height; y++) {
+      const row = (6+Math.floor(y/side))*stride+6;
+      const sourceRow = Math.floor(y/step)*w;
+      for (let x=0, i=y*width; x<width; x++, i++) {
+        const p = 4*i, original = light[i];
+        strokes[i] = 0;
+        if (data[p] === 255 && data[p+1] === 255 && data[p+2] === 255) continue;
+        const k = row+Math.floor(x/side);
+        const min = Math.min(data[p],data[p+1],data[p+2]);
+        const max = Math.max(data[p],data[p+1],data[p+2]);
+        const value = (min+max)>>1;
+        mass[k] += Math.max(0,232-value);
+        if (value<201) strokes[i] = 1;
+        // Always keep colored pen and marks that were already very
+        // dark against the surrounding paper before contrast adjustment.
+        if (max-min>60 || (original<64 && original*4<paper[sourceRow+Math.floor(x/step)])) keep[k] = 1;
+      }
+    }
+    // A dashed rule may have little ink, but it is concentrated along
+    // one axis. A strip of shadow grain spreads into the cells beside it.
+    function aligned(i,d) {
+      let center=0, sides=0, low=Infinity, high=0;
+      const across = d===1 ? stride : 1;
+      for (let k=-3; k<=3; k++) {
+        const j=i+k*d;
+        if (mass[j]<side*9) return false;
+        low=Math.min(low,mass[j]); high=Math.max(high,mass[j]);
+        center+=mass[j];
+        sides+=mass[j-across]+mass[j+across];
+      }
+      return sides < center*.35 || low>.85*high;
+    }
+    for (let y=0; y<rows; y++) {
+      for (let x=0, i=(y+6)*stride+6; x<cols; x++, i++) {
+        if (!mass[i]) continue;
+        let total = 0;
+        for (let j=i-stride; j<=i+stride; j+=stride) total+=mass[j-1]+mass[j]+mass[j+1];
+        const group = total>=area*300;
+        if (!group && !aligned(i,1) && !aligned(i,stride) &&
+            !aligned(i,stride+1) && !aligned(i,stride-1)) continue;
+        const extent = (group ? 2 : 4)*stride;
+        for (let j=i-extent; j<=i+extent; j+=stride) keep.fill(1,j-5,j+6);
+      }
+    }
+    // A lone page number, checkmark or dash may have too little ink to
+    // qualify as a group. Follow connected strokes only in sparse cells.
+    // Stop as soon as the mark spans more than a typical dust particle.
+    const span = Math.max(6,Math.round(shortEdge*.0085));
+    // Pending pixels fit in a square smaller than span until we accept.
+    const queue = new Uint32Array(span*span);
+    function isStroke(start) {
+      let left=start%width, right=left, top=Math.floor(start/width), bottom=top;
+      let head=0, tail=1;
+      queue[0]=start;
+      strokes[start]=0;
+      while (head<tail) {
+        const at=queue[head++], x=at%width, y=Math.floor(at/width);
+        for (let v=Math.max(0,y-1); v<=Math.min(height-1,y+1); v++) {
+          for (let u=Math.max(0,x-1); u<=Math.min(width-1,x+1); u++) {
+            const i=v*width+u;
+            if (!strokes[i]) continue;
+            left=Math.min(left,u); right=Math.max(right,u);
+            top=Math.min(top,v); bottom=Math.max(bottom,v);
+            if (right-left+1>=span || bottom-top+1>=span) return true;
+            strokes[i]=0;
+            queue[tail++]=i;
+          }
+        }
+      }
+      return false;
+    }
+    for (let y=0; y<height; y++) {
+      const row = (6+Math.floor(y/side))*stride+6;
+      for (let x=0; x<cols; x++) {
+        const k = row+x;
+        if (keep[k] || !mass[k]) continue;
+        const end = y*width+Math.min(width,(x+1)*side);
+        for (let i=y*width+x*side; i<end; i++) {
+          if (!strokes[i] || !isStroke(i)) continue;
+          for (let j=k-2*stride; j<=k+2*stride; j+=stride) keep.fill(1,j-2,j+3);
+          break;
+        }
+      }
+    }
+    // Clear entire horizontal runs without allocating another full image.
+    for (let y=0; y<height; y++) {
+      const row = (6+Math.floor(y/side))*stride+6;
+      for (let x=0; x<cols;) {
+        if (keep[row+x]) { x++; continue; }
+        const start = x;
+        while (x<cols && !keep[row+x]) x++;
+        data.fill(255,4*(y*width+start*side),4*(y*width+Math.min(width,x*side)));
+      }
+    }
+  }
+
   const profiles = {
     // Black point scale, minimum, maximum, detail gain, noise floor, curve
     pro:     [.97,.098,.70,.96,.022,.38],
@@ -574,6 +685,7 @@ globalThis.Clarity = (() => {
         } else data[p] = data[p+1] = data[p+2] = tone;
       }
     }
+    if (color) clearSpecks(data,width,height,light,model);
     context.putImageData(frame,0,0);
     return output;
   }

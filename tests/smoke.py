@@ -214,6 +214,36 @@ def check_engine(engine, url, output):
       });
     }""")
     assert all(specks < 4 and line > 310 for specks,line in grain), grain
+    # Sparse, dark islands in a phone shadow can survive the grain filter.
+    # Keep a detached decimal, a lone page number, a dash, blue ink and rules.
+    marks = page.evaluate("""() => {
+      const sheet=Scan.canvas(900,1260), ctx=Scan.pixels(sheet);
+      const bg=ctx.createLinearGradient(0,0,900,0);
+      bg.addColorStop(0,'#686868'); bg.addColorStop(1,'#ccc');
+      ctx.fillStyle=bg; ctx.fillRect(0,0,900,1260);
+      ctx.fillStyle='#444';
+      for(let n=0;n<18;n++) ctx.fillRect(50+(n*43)%350,830+20*n,1+n%3,1+n%2);
+      ctx.fillStyle='#555';
+      ctx.font='15px Arial';
+      ctx.fillText('0',570,315);
+      ctx.fillText('08',586,315);
+      ctx.fillRect(581,313,2,2);
+      ctx.fillText('1',451,1200);
+      ctx.fillRect(730,874,12,1);
+      ctx.fillRect(42,440,816,1);
+      ctx.fillStyle='#203c94';
+      ctx.fillRect(80,640,2,24);
+      return ['pro','clean'].map(filter=>{
+        const result=Clarity.enhance(sheet,filter,'normal',true);
+        const out=Scan.pixels(result);
+        const dark=(x,y,w,h)=>out.getImageData(x,y,w,h).data.filter((v,i)=>!(i%4) && v<165).length;
+        return [dark(36,800,380,400),dark(581,313,2,2),dark(450,1180,11,24),
+          dark(730,874,12,1),dark(42,440,816,1),dark(80,640,2,24)];
+      });
+    }""")
+    for dust,dot,digit,dash,rule,pen in marks:
+        assert dust == 0 and dot == 4 and digit > 8, marks
+        assert dash == 12 and rule == 816 and pen == 48, marks
     # Retaking a low-detail scan replaces only that page. The previous
     # image is still available after the replacement has been rendered.
     page.evaluate("""async () => {
