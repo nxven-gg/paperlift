@@ -69,9 +69,71 @@ def check_engine(engine, url, output):
       const result = await rendered(test);
       return [test.cropping,test.filter,result.width,result.height];
     }""")
-    assert not result[0] and result[1] == 'clean' and result[2] > 650 and result[3] > 960, result
+    assert not result[0] and result[1] == 'pro' and result[2] > 650 and result[3] > 960, result
+    # A single rotation cannot align both ends of a curled receipt. Count
+    # each printed row at three horizontal locations on the corrected image.
+    rows = page.evaluate("""async () => {
+      const sheet = Scan.canvas(360,1100), ctx = Scan.pixels(sheet);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0,0,360,1100);
+      for (let y=43;y<1090;y+=46) {
+        ctx.fillStyle = y>600 ? '#999' : '#202020';
+        for (let x=15;x<347;x++) {
+          const angle=.084-.181*y/1100;
+          const bend=5*Math.sin(y/210)*(1-((x-180)/180)**2);
+          if (x%18 !== 0) ctx.fillRect(x, y + angle*(x-180) + bend, 1, 3);
+        }
+      }
+      const test = pageFromImage(sheet, 'receipt');
+      test.filter = 'receipt';
+      const image = await rendered(test);
+      const {width,height} = image;
+      const data = Scan.pixels(image).getImageData(0,0,width,height).data;
+      function lines(x) {
+        const starts = [];
+        let wasDark = false;
+        for (let y=0;y<height;y++) {
+          const dark = data[(y*width + x)*4] < 150;
+          if (dark && !wasDark) starts.push(y);
+          wasDark = dark;
+        }
+        return starts;
+      }
+      return [lines(32),lines(178),lines(327)];
+    }""")
+    assert all(len(column) == 23 for column in rows), rows
+    assert max(max(line) - min(line) for line in zip(*rows)) <= 5, rows
+    # Fold the left side of a printed form inward. The inner border should
+    # become vertical without clipping off the start or end of the rule.
+    left = page.evaluate("""async () => {
+      const sheet=Scan.canvas(640,880), ctx=Scan.pixels(sheet);
+      ctx.fillStyle='white';
+      ctx.fillRect(0,0,640,880);
+      ctx.beginPath();
+      ctx.moveTo(42,42);
+      ctx.quadraticCurveTo(88,438,42,838);
+      ctx.lineTo(598,838);
+      ctx.lineTo(598,42);
+      ctx.closePath();
+      ctx.lineWidth=2;
+      ctx.stroke();
+      const test=pageFromImage(sheet,'form');
+      const image=await rendered(test);
+      const data=Scan.pixels(image).getImageData(0,0,640,880).data;
+      return [70,180,285,410,520,680,800].map(y=>{
+        for (let x=10;x<100;x++) if (data[4*(640*y+x)]<150) return x;
+        return -1;
+      });
+    }""")
+    assert min(left) > 10 and max(left) - min(left) <= 3, left
     page.click('#demo')
     page.wait_for_function("state.selected?.preview?.image && !state.busy")
+    assert page.is_checked('#flatten')
+    page.uncheck('#flatten')
+    page.wait_for_function('!state.selected.flatten && state.selected.preview?.image')
+    page.check('#flatten')
+    page.wait_for_function('state.selected.flatten && state.selected.preview?.image')
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     page.click('#compare')
     assert page.evaluate('state.compare')
     page.click('#compare')
@@ -82,7 +144,7 @@ def check_engine(engine, url, output):
     page.click('#download')
     assert page.is_visible('#apply') and not page.is_visible('#pdf-result')
     page.click('#apply')
-    for mode in ('bw', 'gray', 'receipt', 'color', 'clean'):
+    for mode in ('bw', 'gray', 'receipt', 'color', 'clean', 'pro'):
         page.click(f'[data-filter={mode}]')
     page.wait_for_function('state.selected.preview?.image')
     assert page.evaluate('Processing.supported')

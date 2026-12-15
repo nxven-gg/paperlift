@@ -20,6 +20,7 @@
   <script defer src="assets/icons.js"></script>
   <script defer src="clarity.js"></script>
   <script defer src="scan.js"></script>
+  <script defer src="flatten.js"></script>
   <script defer src="processing.js"></script>
   <script defer src="tools.js"></script>
   <script defer src="sample.js"></script>
@@ -100,7 +101,7 @@
             </div>
             <div id="scan-settings">
               <div class="buttons filters" role="group" aria-label="Scan appearance">
-                <button data-filter="clean">Clean</button><button data-filter="receipt">Receipt</button><button data-filter="color">Color</button><button data-filter="gray">Gray</button><button data-filter="bw">B&amp;W</button>
+                <button data-filter="pro">Sharp</button><button data-filter="clean">Clean</button><button data-filter="receipt">Receipt</button><button data-filter="color">Color</button><button data-filter="gray">Gray</button><button data-filter="bw">B&amp;W</button>
               </div>
               <div class="buttons adjust-row">
                 <button id="auto-clean" data-icon="sparkles">Auto fix</button>
@@ -110,6 +111,7 @@
               <div class="tuning">
                 <label class="ink-setting">Ink <select id="ink-strength"><option value="soft">Soft</option><option value="normal">Normal</option><option value="strong">Stronger</option></select></label>
                 <label class="fine-rotation">Fine rotate <input id="fine-rotate" type="number" min="-8" max="8" step="0.1" value="0">°</label>
+                <label class="flatten-setting"><input id="flatten" type="checkbox" checked> Flatten curves</label>
                 <button id="apply-look" class="subtle" hidden>Apply filter to all</button>
               </div>
               <p id="filter-hint" class="helper"></p>
@@ -131,7 +133,7 @@
             <label>Paper size <select id="paper-size"><option value="a4">A4</option><option value="a5">A5</option><option value="a3">A3</option><option value="letter">Letter</option><option value="legal">Legal</option><option value="fit">Fit scan</option></select></label>
             <label>Orientation <select id="paper-orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
           </div>
-          <p class="helper" id="import-note" hidden>Scanner exports turn imported PDF pages into images. Original fields and links won?t stay interactive.</p>
+          <p class="helper" id="import-note" hidden>Scanner exports turn imported PDF pages into images. Original fields and links won’t stay interactive.</p>
           <label class="checkbox"><input id="searchable" type="checkbox"> Recognize text (OCR)</label>
           <label class="ocr-option">Printed language
             <select id="ocr-language"><option value="eng">English</option><option value="msa">Bahasa Melayu</option><option value="msa+eng">Malay + English</option></select>
@@ -163,9 +165,9 @@
         <h3 data-icon="camera">Fit the whole page</h3>
         <p>Leave a strip of contrasting background around all four sides. Hold your phone parallel to the paper and keep fingers off the text.</p>
         <h3 data-icon="receipt-text">Bent or faded receipts</h3>
-        <p>Unfold the paper and use even light. Try Receipt and stronger ink. Choose Fit scan to save a long receipt without wide margins.</p>
+        <p>Keep both ends in view. Receipt boosts faded print. Leave Flatten curves on to level uneven rows. Choose Fit scan to save a long receipt without wide margins.</p>
         <h3 data-icon="notebook-pen">Handwriting, folds and tables</h3>
-        <p>Use Clean for colored ink. Compare with Original and check both ends of each line. In Adjust edges, move the corners and the middle squares, or choose Full photo if an edge is missing.</p>
+        <p>Use Sharp for small type or Clean for a softer look. Compare with Original to check fine pen marks. In Adjust edges, move the corners and the middle squares, or choose Full photo if an edge is missing.</p>
         <a href="assets/pen-test.pdf" download="Paperlift pen test.pdf" data-icon="printer">Print an A4 handwriting test sheet</a>
         <h3 data-icon="folder-open">Save your work</h3>
         <p>Scans stay in this tab until you close it. Choose Share editable copy, then Save editable file to keep a project. Phone pairing and short links use an encrypted transfer.</p>
@@ -174,9 +176,9 @@
         <h3 data-icon="camera">Pastikan seluruh halaman kelihatan</h3>
         <p>Letakkan kertas di atas permukaan yang berbeza warna. Pastikan keempat-empat bucu kelihatan. Pegang telefon selari dengan kertas dan elakkan jari menutup tulisan.</p>
         <h3 data-icon="receipt-text">Resit berkedut atau pudar</h3>
-        <p>Buka lipatan dan gunakan pencahayaan sekata. Pilih <b>Receipt</b> dan tetapkan <b>Ink</b> kepada <b>Stronger</b>. Untuk resit panjang, pilih <b>Fit scan</b> supaya ruang putih di sisi lebih kecil.</p>
+        <p>Pastikan kedua-dua hujung resit kelihatan. Pilih <b>Receipt</b> untuk tulisan pudar. Biarkan <b>Flatten curves</b> dihidupkan untuk meluruskan baris yang senget. Untuk resit panjang, pilih <b>Fit scan</b> supaya ruang putih di sisi lebih kecil.</p>
         <h3 data-icon="notebook-pen">Tulisan tangan, lipatan dan jadual</h3>
-        <p>Pilih <b>Clean</b> untuk mengekalkan warna dakwat. Tekan <b>Original</b> untuk menyemak semua baris. Dalam <b>Adjust edges</b>, seret bucu dan kotak di tengah sisi. Jika tulisan terpotong, pilih <b>Full photo</b> dan laraskan semula.</p>
+        <p>Pilih <b>Sharp</b> untuk tulisan kecil atau <b>Clean</b> untuk kesan yang lebih lembut. Tekan <b>Original</b> untuk menyemak semua baris. Dalam <b>Adjust edges</b>, seret bucu dan kotak di tengah sisi. Jika tulisan terpotong, pilih <b>Full photo</b> dan laraskan semula.</p>
         <a href="assets/pen-test.pdf" download="Paperlift A4.pdf" data-icon="printer">Cetak helaian ujian tulisan tangan A4</a>
         <h3 data-icon="folder-open">Simpan hasil imbasan</h3>
         <p>Sebelum menutup tab, pilih <b>Export PDF</b>. Untuk teks bercetak yang boleh dicari, tandakan <b>Recognize text</b> dan pilih bahasa. Untuk sambung mengedit kemudian, pilih <b>Share editable copy</b> dan <b>Save editable file</b>.</p>

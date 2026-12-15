@@ -1,6 +1,6 @@
 const nativeCanvas = typeof OffscreenCanvas !== 'undefined';
 if (!nativeCanvas) importScripts('pixel-surface.js');
-importScripts('clarity.js','scan.js','processing.js');
+importScripts('clarity.js','scan.js','flatten.js','processing.js');
 self.postMessage({ready:true, bitmaps:nativeCanvas && typeof OffscreenCanvas.prototype.transferToImageBitmap === 'function'});
 self.onmessage = ({data:{id,bitmap,bytes,width,height,options}}) => {
   try {

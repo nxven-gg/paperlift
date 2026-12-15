@@ -1,5 +1,10 @@
 // Shared by the worker and the synchronous fallback for older browsers.
 const Processing = (() => {
+  // Source canvases are immutable after import. Keep at most one small
+  // aligned preview in the worker while the user compares ink settings.
+  const previewLimit = 1920;
+  const imageIds = new WeakMap();
+  let nextImageId = 0, lastSheet, expiry;
   function run(source, options) {
     if (options.detect) {
       const points = Scan.detect(source);
@@ -7,9 +12,25 @@ const Processing = (() => {
         review:Scan.needsCropReview(source,points)};
     }
     const {points,mids,automatic,receipt,angle,filter,rotation,strength,digital} = options;
-    const sheet = Scan.straighten(source,points,mids,automatic && !receipt ? .004 : 0,automatic);
-    const aligned = Scan.deskew(sheet,angle,!digital);
-    return Scan.finish(aligned,filter,rotation,strength);
+    const flatten = !digital && (options.flatten ?? automatic);
+    const key = options.imageId && JSON.stringify([options.imageId,points,mids,angle,automatic,receipt,flatten,digital]);
+    let aligned = key && key === lastSheet?.key ? lastSheet.image : null;
+    clearTimeout(expiry);
+    lastSheet = null;
+    if (!aligned) {
+      const model = flatten ? Flatten.analyze(source,points,mids,receipt) : null;
+      const sheet = Scan.straighten(source,points,mids,automatic && !receipt ? .004 : 0,
+        flatten && automatic && !receipt,model);
+      // The internal frame or baselines already establish the orientation.
+      aligned = Scan.deskew(sheet,angle,!digital && !model);
+    }
+    const result = Scan.finish(aligned,filter,rotation,strength);
+    // The result itself transfers ownership to the browser and detaches.
+    if (key && aligned !== result && aligned.width*aligned.height <= 2800000) {
+      lastSheet = {key,image:aligned};
+      expiry = setTimeout(()=>{ lastSheet = null; },15000);
+    }
+    return result;
   }
 
   let thread, serial = 0, workerBitmaps = false;
@@ -48,7 +69,10 @@ const Processing = (() => {
         const bytes = bitmap ? null : Scan.pixels(source).getImageData(0,0,width,height).data;
         const result = await new Promise((resolve,reject) => {
           pending.set(id,{resolve,reject});
-          thread.postMessage({id,bitmap,bytes,width,height,options},[bitmap || bytes.buffer]);
+          const preview = !options.detect && Math.max(width,height) <= previewLimit;
+          if (preview && !imageIds.has(source)) imageIds.set(source,++nextImageId);
+          const job = preview ? {...options,imageId:imageIds.get(source)} : options;
+          thread.postMessage({id,bitmap,bytes,width,height,options:job},[bitmap || bytes.buffer]);
         });
         if (options.detect) return result;
         const canvas = Scan.canvas(result.width,result.height);
@@ -65,5 +89,5 @@ const Processing = (() => {
     await new Promise(resolve => setTimeout(resolve,0));
     return run(source,options);
   }
-  return {run,process, get supported() { return supported && thread !== null; }};
+  return {run,process,previewLimit, get supported() { return supported && thread !== null; }};
 })();

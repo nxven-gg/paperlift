@@ -97,32 +97,73 @@ globalThis.Clarity = (() => {
   function lighting(data, light, width, height) {
     const step = Math.max(1, Math.ceil(Math.max(width,height)/900));
     const w = Math.ceil(width/step), h = Math.ceil(height/step);
-    const levels = new Uint8Array(w*h), edge = new Uint8Array(w*h);
+    const levels = new Uint8Array(w*h), darkest = new Uint8Array(w*h), edge = new Uint8Array(w*h);
     const band = Math.max(1, Math.round(Math.min(w,h)*.06));
     for (let y = 0, at = 0; y < height; y += step) {
       const bottom = Math.min(y+step,height);
       for (let x = 0; x < width; x += step, at++) {
-        let sum = 0, peak = 0;
+        let sum = 0, peak = 0, low = 255;
         const right = Math.min(x+step,width);
         for (let j = y; j < bottom; j++) {
           for (let i = j*width+x; i < j*width+right; i++) {
             const v = light[i];
             sum += v;
             peak = Math.max(peak,v);
+            low = Math.min(low,v);
           }
         }
         const mean = sum/((right-x)*(bottom-y));
         levels[at] = mean + .25*(peak-mean) + .5;
-        const distance = Math.min(x,y,width-right,height-bottom);
-        if (distance >= step*band) continue;
+        darkest[at] = low;
+        const side = Math.min(x,width-right), end = Math.min(y,height-bottom);
+        const distance = Math.min(side,end);
+        const corner = side+end < step*band*2.75;
+        if (!corner && distance >= step*band) continue;
         const i = 4*((bottom === height ? bottom-1 : y)*width+(right === width ? right-1 : x));
         const r = data[i], g = data[i+1], b = data[i+2];
         const tint = Math.max(r,g,b)-Math.min(r,g,b);
         // Don't let a thin black rule touching the border carry the mask
         // into writing. Only follow solid dark blocks near the very rim.
         const darkRim = distance < step*band*.3 && peak < 85;
-        if (tint > 45 || darkRim || (!distance && (mean < 100 || tint > 32))) edge[at] = 1;
+        const darkSurface = mean < 138 && tint > 19;
+        if (tint > 45 || darkRim || darkSurface || (!distance && (mean < 118 || tint > 32))) edge[at] = 1;
       }
+    }
+    // A very thin sliver may occupy only one pixel of each sample. Follow
+    // long runs parallel to the rim, ignoring short printed strokes.
+    function slivers(start,increment,length,inside) {
+      let run = 0;
+      for (let j = 0; j <= length; j++) {
+        const i = start+j*increment;
+        if (j < length && levels[i+inside]-darkest[i] > 34) run++;
+        else {
+          if (run >= Math.max(5,length*.02)) {
+            for (let k = 1; k <= run; k++) edge[i-k*increment] = 1;
+          }
+          run = 0;
+        }
+      }
+    }
+    if (Math.min(w,h)>12) {
+      slivers(0,w,h,3);
+      slivers(w-1,w,h,-3);
+      slivers(0,1,w,3*w);
+      slivers((h-1)*w,1,w,-3*w);
+    }
+    // Deskew can add a pure-white wedge. Extend the measured paper level
+    // through it in the lighting model only. Otherwise interpolation from
+    // 255 down to the photographed sheet produces a false ink line.
+    function margin(start,increment) {
+      let i = start, run = 0;
+      while (run < band*2 && darkest[i] >= 254) { i += increment; run++; }
+      if (!run || run >= band*2 || darkest[i] < 110) return;
+      const inside = Math.max(levels[i+increment],levels[i+2*increment]);
+      if (inside < 125 || inside >= 254) return;
+      for (let j = 0; j <= run; j++) levels[i-j*increment] = inside;
+    }
+    if (Math.min(w,h)>12) {
+      for (let x = 0; x < w; x++) { margin(x,w); margin((h-1)*w+x,-w); }
+      for (let y = 0; y < h; y++) { margin(y*w,1); margin((y+1)*w-1,-1); }
     }
     // Remove only spill connected to the outer edge. A dark mark in the body
     // of the page, even a solid QR finder square, stays on the page.
@@ -146,11 +187,12 @@ globalThis.Clarity = (() => {
     // the mask repeatedly into neighbouring content.
     for (let q = 0; q < tail; q++) {
       const i = queue[q];
-      const x = i%w;
-      for (let j = i >= w ? i-w : i; j <= i+w && j < w*h; j += w) {
-        edge[j] = SPILL;
-        if (x) edge[j-1] = SPILL;
-        if (x < w-1) edge[j+1] = SPILL;
+      const x = i%w, y = Math.floor(i/w);
+      const corner = Math.min(x,w-1-x)+Math.min(y,h-1-y) < band*2.75;
+      const pad = corner ? Math.max(2,Math.round(band*.13)) : 1;
+      const left = Math.max(0,x-pad), right = Math.min(w,x+pad+1);
+      for (let row = Math.max(0,y-pad); row <= y+pad && row < h; row++) {
+        for (let col = left; col < right; col++) edge[row*w+col] = SPILL;
       }
     }
     const radius = Math.max(2,Math.round(Math.min(w,h)*.011));
@@ -187,8 +229,77 @@ globalThis.Clarity = (() => {
     }
     reduceCreases(levels,paper,w,h,true);
     reduceCreases(levels,paper,w,h,false);
-    return {w,h,step,paper,fine,edge};
+    return {w,h,step,paper,fine,edge,darkest};
   }
+
+  // Estimate a black point from the darkest strokes in each neighbourhood.
+  // Sample ink at source resolution so even a hairline survives in the map.
+  // Blank tiles borrow the page estimate instead of amplifying camera noise.
+  function inkMap({w,h,step,paper,darkest,edge}) {
+    const side = Math.max(23,Math.round(Math.min(w,h)*.082));
+    const cols = Math.ceil(w/side), rows = Math.ceil(h/side);
+    const tiles = new Float32Array(cols*rows), global = new Int32Array(128);
+    const bins = new Int32Array(128), columns = new Uint8Array(side);
+    function percentile(histogram,count) {
+      let remaining = Math.max(3,Math.ceil(count*.036));
+      for (let i = 127; i > 0; i--) {
+        remaining -= histogram[i];
+        if (remaining <= 0) return i/128;
+      }
+      return 0;
+    }
+    let count = 0;
+    for (let y = 0, k = 0; y < h; y += side) {
+      const bottom = Math.min(y+side,h);
+      for (let x = 0; x < w; x += side, k++) {
+        bins.fill(0);
+        let n = 0;
+        const right = Math.min(x+side,w);
+        for (let j = y; j < bottom; j++) {
+          for (let i = j*w+x; i < j*w+right; i++) {
+            if (edge[i] === SPILL || paper[i] < 50) continue;
+            const level = Math.max(0,127-Math.floor(128*darkest[i]/paper[i]));
+            bins[level]++;
+            global[level]++;
+            n++;
+          }
+        }
+        const peak = percentile(bins,n);
+        // A single long horizontal or vertical rule should not control the
+        // weight of every letter next to it. Look for detail in both axes.
+        columns.fill(0);
+        let activeRows = 0, activeCols = 0;
+        const cutoff = Math.max(.04,peak*.5);
+        for (let j = y; j < bottom; j++) {
+          let active = false;
+          for (let u = x; u < right; u++) {
+            const i = j*w+u;
+            if (edge[i] === SPILL || darkest[i] >= paper[i]*(1-cutoff)) continue;
+            if (!columns[u-x]) { columns[u-x] = 1; activeCols++; }
+            active = true;
+          }
+          if (active) activeRows++;
+        }
+        if (Math.min(activeCols,activeRows) >= side*.24 && peak > .032) tiles[k] = peak;
+        count += n;
+      }
+    }
+    const occupied = tiles.filter(value=>value>0).sort();
+    const typical = Math.max(.19,Math.min(.65,occupied[Math.floor(occupied.length*.75)] || percentile(global,count)));
+    for (let k = 0; k < tiles.length; k++) {
+      if (!tiles[k]) tiles[k] = typical;
+    }
+    return {cols, rows, tiles, stride:side*step};
+  }
+
+  const profiles = {
+    // Black point scale, minimum, maximum, detail gain, noise floor, curve
+    pro:     [.97,.098,.70,.96,.022,.38],
+    clean:   [1.04,.135,.76,.70,.023,.10],
+    gray:    [1.09,.15,.78,.66,.021,.04],
+    receipt: [.89,.078,.68,.84,.017,.18],
+    bw:      [.87,.12,.62,1,.026,.72]
+  };
 
   function enhance(source, filter, strength = 'normal') {
     const {width,height} = source;
@@ -202,23 +313,33 @@ globalThis.Clarity = (() => {
     for (let i = 0, p = 0; i < light.length; i++, p += 4) {
       light[i] = (77*data[p] + 150*data[p+1] + 29*data[p+2] + 128) >> 8;
     }
-    const color = filter === 'clean', receipt = filter === 'receipt', bw = filter === 'bw';
-    const gain = strength === 'strong' ? 1.24 : strength === 'soft' ? .77 : 1;
-    const threshold = (receipt ? .018 : bw ? .038 : .026)/gain;
-    const {w,h,step,paper,fine,edge} = lighting(data,light,width,height);
+    const color = filter === 'clean' || filter === 'pro';
+    const [scale,minimum,maximum,sharpness,floor,curve] = profiles[filter] || profiles.clean;
+    const gain = strength === 'strong' ? 1.2 : strength === 'soft' ? .8 : 1;
+    const threshold = floor/gain;
+    const model = lighting(data,light,width,height);
+    const {w,h,step,paper,fine,edge} = model;
+    const {cols,rows,tiles,stride} = inkMap(model);
     const offsets = new Uint32Array(width), weights = new Float32Array(width);
+    const tileX = new Uint16Array(width), tileWeight = new Float32Array(width);
     for (let x = 0; x < width; x++) {
       const u = Math.max(0,Math.min(w-1,(x+.5)/step-.5));
       offsets[x] = Math.floor(u);
       weights[x] = u-offsets[x];
+      const pos = Math.max(0,Math.min(cols-1,(x+.5)/stride-.5));
+      tileX[x] = Math.floor(pos);
+      tileWeight[x] = pos-tileX[x];
     }
-    const reach = Math.max(2,Math.round(Math.min(width,height)*.0025));
+    const reach = Math.max(2,Math.round(Math.min(width,height)*.0018));
     for (let y = 0, i = 0; y < height; y++) {
       const v = Math.max(0,Math.min(h-1,(y+.5)/step-.5));
       const top = Math.floor(v)*w, bottom = Math.min(top+w,(h-1)*w);
       const dy = v-Math.floor(v), nearest = dy < .5 ? top : bottom;
       const up = y >= reach ? width*reach : 0;
       const down = y+reach < height ? width*reach : 0;
+      const pos = Math.max(0,Math.min(rows-1,(y+.5)/stride-.5));
+      const row = Math.floor(pos)*cols, after = Math.min(row+cols,(rows-1)*cols);
+      const frac = pos-Math.floor(pos);
       for (let x = 0; x < width; x++, i++) {
         const p = 4*i, l = light[i];
         const left = offsets[x], dx = weights[x], right = Math.min(w-1,left+1);
@@ -232,33 +353,40 @@ globalThis.Clarity = (() => {
         const spread = color
           ? Math.max(data[p],data[p+1],data[p+2])-Math.min(data[p],data[p+1],data[p+2]) : 0;
         // Most of a page is blank. Skip the fine contrast pass there.
-        if (region !== SOLID_INK && l >= 36 && spread <= 34 && local-l <= Math.max(4.5,threshold*local)) {
+        if (region !== SOLID_INK && l >= 36 && spread <= 34 && local-l <= Math.max(3.5,threshold*local)) {
           data[p] = data[p+1] = data[p+2] = 255;
           continue;
         }
         // A thin stroke has lighter paper on opposite sides. A shadow edge
         // usually has just one bright side. Give the former a lower threshold.
-        const across = x >= reach && x+reach < width ? Math.min(light[i-reach],light[i+reach]) : l;
-        const ridge = Math.max(0, Math.max(across,Math.min(light[i-up],light[i+down]))-l);
+        const a = x >= reach ? light[i-reach] : l, b = x+reach < width ? light[i+reach] : l;
+        const c = light[i-up], d = light[i+down];
+        const ridge = Math.max(0, Math.max(Math.min(a,b),Math.min(c,d))-l);
         const detail = x && y && x+1 < width && y+1 < height
           ? .25*(light[i-1]+light[i+1]+light[i-width]+light[i+width])-l : 0;
         const tight = (1-dy)*((1-dx)*fine[top+left]+dx*fine[top+right])
           + dy*((1-dx)*fine[bottom+left]+dx*fine[bottom+right]);
         const base = Math.max(36,local);
-        // Denoise the paper before boosting faint text. Sharpen clear strokes
-        // only, so camera grain does not turn into dark freckles in a shadow.
-        const sharpen = detail < 0 ? .18 : Math.max(-.58,Math.min(.32, (base-l)/base*6-.94));
-        const contrast = (base-l+Math.max(-16,Math.min(16,detail*sharpen)))/base;
-        const support = Math.min(1, Math.max(0, (contrast-.205)*8,
-          (Math.max(ridge,tight-l)/Math.max(4,local-l)-.36)*2.2));
-        const ink = Math.max(0, contrast-Math.max(threshold,4.5/base))*support;
-        // Continuous coverage avoids a brittle one-bit cutoff on thin letters.
-        // Thermal print gets more lift in the faintest part of the curve.
-        let density = ink*gain;
-        if (receipt) density = density*7.5/(1+6.5*density);
-        else if (bw) density = density*2;
-        else if (color) density = density*2.65/(1+1.3*density);
-        else density = density*1.32;
+        const tx = tileX[x], nx = Math.min(cols-1,tx+1), blend = tileWeight[x];
+        const peak = (1-frac)*((1-blend)*tiles[row+tx]+blend*tiles[row+nx])
+          + frac*((1-blend)*tiles[after+tx]+blend*tiles[after+nx]);
+        const black = Math.min(maximum,Math.max(minimum,peak*scale));
+        // Reverse a little optical blur at two scales. Only strong detail
+        // receives the full boost. Suppress isolated flecks on blank paper.
+        const gap = base-l;
+        const boost = Math.max(0,Math.min(1,(gap-5)/Math.max(10,black*base*.23)));
+        // A camera speck has a sharp single-pixel peak with little support
+        // from its neighbours. Limit its influence before boosting the ink.
+        const grain = Math.max(-3.2,Math.min(3.2,detail*.74));
+        const high = (detail-grain)*.74+((a+b+c+d)*.25-l-grain)*.44;
+        const adjust = sharpness*boost*high-grain;
+        const contrast = (gap+Math.max(-.12*base,Math.min(.16*base,adjust)))/base;
+        const support = Math.min(1, Math.max(0, (contrast-.215)*8,
+          (Math.max(ridge,tight-l)/Math.max(4,gap)-.37)*2.35));
+        const noise = Math.max(threshold,4.35/base);
+        const coverage = Math.min(1,Math.max(0,contrast-noise)*gain/Math.max(.045,black-noise));
+        // Preserve antialiasing with a smooth curve instead of binarising.
+        let density = support*(coverage + curve*coverage*(1-coverage)*(2*coverage-1));
         if (region === SOLID_INK) density = Math.max(density,1-Math.max(0,l-53)/167);
         else if (l < 35) density = Math.max(density,(35-l)/20);
         if (spread > 34) density = Math.max(density, Math.min(1,(spread-34)/50)*(1-l/245));

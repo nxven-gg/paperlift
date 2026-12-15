@@ -140,10 +140,13 @@ function liveEdges(video) {
           svg.querySelector('polygon').setAttribute('points',points.map(([x,y])=>[x*100,y*100].join(',')).join(' '));
           svg.classList.toggle('uncertain',!confident);
         }
-        const stable = confident && prior && points.every(([x,y],i)=>Math.hypot(prior[i][0]-x,prior[i][1]-y)<.016);
+        const far = confident && Math.max(...points.map(p=>p[1]))-Math.min(...points.map(p=>p[1]))<.65 &&
+          Math.max(...points.map(p=>p[0]))-Math.min(...points.map(p=>p[0]))<.72;
+        const stable = confident && !far && prior && points.every(([x,y],i)=>Math.hypot(prior[i][0]-x,prior[i][1]-y)<.016);
         steady = stable && auto.checked && $('focus-guide').dataset.focus === 'clear' ? steady+1 : 0;
         prior = points;
         const hint = !confident ? 'Leave space around all four edges.' :
+          far ? 'Move closer for clearer print. Keep all four edges in view.' :
           auto.checked && $('focus-guide').dataset.focus === 'blank' ? 'Use Take photo for a blank page.' :
           auto.checked ? 'Hold still for auto snap.' : 'Check the outline, then take a photo.';
         if (feedback.textContent !== hint) feedback.textContent = hint;

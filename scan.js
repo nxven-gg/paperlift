@@ -334,6 +334,213 @@ const Scan = (() => {
     return refined.every(pair=>pair.every(Number.isFinite)) && valid(refined) ? refined : points;
   }
 
+  // A folded tip is not a page corner. Sample across each proposed side,
+  // recover the prevailing line through the fold, and intersect adjacent
+  // lines. A bowed edge must explain more samples than a straight one and be
+  // visible at both ends and through the middle of the sheet.
+  function outlineModel(frame, points, polarity) {
+    const {width:w,height:h,neutral,light}=frame;
+    const corners=points.map(([x,y])=>[x*w-.5,y*h-.5]);
+    const sides=corners.map(([x,y],side)=>{
+      const [a,b]=corners[(side+1)%4], dx=a-x, dy=b-y;
+      const length=Math.hypot(dx,dy), nx=-dy/length, ny=dx/length;
+      const depth=Math.abs(cross(corners[side],corners[(side+1)%4],corners[(side+2)%4]))/length;
+      const span=Math.ceil(Math.min(.33*length,.29*depth,Math.min(w,h)*.22));
+      const samples=[];
+      for (let i=1;i<40;i++) {
+        const t=i/40, px=x+t*dx, py=y+t*dy;
+        let peak=7, offset=0;
+        for (let k=-span;k<=Math.min(span,depth*.105);k++) {
+          const sx=px+nx*k, sy=py+ny*k;
+          if (sx<2 || sy<2 || sx>w-3 || sy>h-3) continue;
+          let score=0, outside=-Infinity,inside=-Infinity;
+          for (const distance of [1,3,5,7]) {
+            if (sx<distance || sy<distance || sx>w-distance-1 || sy>h-distance-1) continue;
+            const inner=Math.round(sy+ny*distance)*w+Math.round(sx+nx*distance);
+            const outer=Math.round(sy-ny*distance)*w+Math.round(sx-nx*distance);
+            const inTone=polarity*(.73*neutral[inner]+.27*light[inner]);
+            const outTone=polarity*(.73*neutral[outer]+.27*light[outer]);
+            if (distance===1) {
+              score=inTone-outTone;
+              if (score<6) break;
+            } else {
+              outside=Math.max(outside,outTone);
+              inside=Math.max(inside,inTone);
+            }
+          }
+          // A thin border printed inside the page is also high contrast at
+          // one pixel. Demand a sustained transition on the larger scale.
+          if (!Number.isFinite(outside)) continue;
+          score=Math.min(score,inside-outside)*.8+.2*(inside-outside)-Math.abs(k)*.27;
+          if (score>peak) { peak=score; offset=k; }
+        }
+        if (peak>7) samples.push({t,d:offset});
+      }
+      const endsVisible=samples.length>=20 && samples[4].t<.16 && samples.at(-5).t>.84 &&
+        [samples.slice(0,5),samples.slice(-5)].every(group=>group.reduce((n,s)=>n+Math.abs(s.d),0)/group.length<2.5);
+      let best=null;
+      function test(c,m,bend) {
+        if (Math.abs(c)>span*1.2 || Math.abs(c+m)>span*1.2 || Math.abs(m)>length*.38) return;
+        let score=0, sectors=0, hits=0;
+        for (let i=0;i<samples.length;i++) {
+          const {t,d}=samples[i], error=Math.abs(d-c-m*t-bend*4*t*(1-t));
+          if (error>1.65) continue;
+          hits++;
+          sectors|=1<<Math.floor(t*5);
+          score+=1-.29*error;
+        }
+        if (hits<18 || (sectors & 3)===0 || (sectors & 24)===0) return;
+        if (bend && (sectors!==31 || hits<28)) return;
+        // A straight chord through the middle of a curve misses both tips.
+        if (!bend && endsVisible && Math.max(Math.abs(c),Math.abs(c+m))>4) return;
+        const quality=score-(bend?3.2:0);
+        if (!best || quality>best.quality) best={c,m,bend,quality,hits};
+      }
+      for (let i=0;i<samples.length;i++) {
+        const u=samples[i];
+        for (let j=i+1;j<samples.length;j++) {
+          const v=samples[j];
+          if (v.t-u.t<.36) continue;
+          const slope=(v.d-u.d)/(v.t-u.t), start=u.d-slope*u.t;
+          test(start,slope,0);
+          if (u.t>.21 || v.t<.79) continue;
+          for (let k=i+1;k<j;k+=2) {
+            const mid=samples[k];
+            if (mid.t<.32 || mid.t>.68) continue;
+            const bend=(mid.d-start-slope*mid.t)/(4*(mid.t-u.t)*(v.t-mid.t));
+            if (Math.abs(bend)<3.5 || Math.abs(bend)>Math.min(depth*.14,length*.15)) continue;
+            test(start-4*bend*u.t*v.t,slope+4*bend*(u.t+v.t-1),bend);
+          }
+        }
+      }
+      if (!best) return {ends:[[x,y],[a,b]],nx,ny,bend:0,hits:0};
+      // Refine the consensus with a least-squares fit. Discard the remaining
+      // outliers so a dark heading or a single missing corner cannot tug it.
+      let {c,m,bend,hits}=best;
+      let n=0, sum=0, tt=0, td=0, distance=0;
+      for (const {t,d} of samples) {
+        const value=d-4*bend*t*(1-t);
+        if (Math.abs(value-c-m*t)>1.85) continue;
+        n++; sum+=t; tt+=t*t; distance+=value; td+=value*t;
+      }
+      m=(n*td-sum*distance)/(n*tt-sum*sum);
+      c=(distance-sum*m)/n;
+      if (endsVisible && bend) {
+        const last=clamp(c+m,-1.5,1.5);
+        c=clamp(c,-1.5,1.5);
+        m=last-c;
+      }
+      // A consensus well inside the initial hull is often an inset frame.
+      if (Math.min(c,c+m)>2.3 || c+c+m>5) return {ends:[[x,y],[a,b]],nx,ny,bend:0,hits:0};
+      const ends=[[x+c*nx,y+c*ny],[a+(c+m)*nx,b+(c+m)*ny]];
+      return {ends,nx,ny,bend,hits};
+    });
+    const refined=sides.map(({ends:[a,b]},i)=>{
+      const [c,d]=sides[(i+3)%4].ends;
+      const t=cross(c,d,a)/(cross(c,d,a)-cross(c,d,b));
+      return [clamp((a[0]+t*(b[0]-a[0])+.5)/w,0,1),clamp((a[1]+t*(b[1]-a[1])+.5)/h,0,1)];
+    });
+    if (!refined.every(p=>p.every(Number.isFinite)) || !valid(refined,.065)) return null;
+    const oldArea=cross(points[0],points[1],points[2])+cross(points[0],points[2],points[3]);
+    const newArea=cross(refined[0],refined[1],refined[2])+cross(refined[0],refined[2],refined[3]);
+    if (newArea<oldArea*.91 || newArea>oldArea*1.55) return null;
+    return {points:refined,sides};
+  }
+
+  // A hard shadow across a receipt can be a stronger transition than the
+  // paper itself. Follow *both* long rails beyond a suspected end. Their
+  // contrast can change sign in shadow, but their positions must continue.
+  function receiptEnds(frame,points) {
+    const {width:w,height:h,neutral}=frame;
+    const raw=points.map(([x,y])=>[x*w-.5,y*h-.5]);
+    const result=points.slice();
+    for (const end of [[0,1],[3,2]]) {
+      const rails=end.map(i=>{
+        const [x,y]=raw[i], [a,b]=raw[3-i], length=Math.hypot(x-a,y-b);
+        return {x,y,dx:(x-a)/length,dy:(y-b)/length,length};
+      });
+      let last=0, supported=0, inkRows=0;
+      const limit=Math.round(Math.min(125,Math.min(...rails.map(line=>line.length))*.36));
+      for (let d=3;d<=limit && d-last<9;d++) {
+        const [a,b]=rails.map(({x,y,dx,dy})=>[x+dx*d,y+dy*d]);
+        const ux=b[0]-a[0], uy=b[1]-a[1], length=Math.hypot(ux,uy);
+        if (length<22 || a[0]<6 || b[0]>w-7 || Math.min(a[1],b[1])<4 || Math.max(a[1],b[1])>h-5) break;
+        const sample=t=>{
+          const x=Math.round(a[0]+t*ux), y=Math.round(a[1]+t*uy);
+          return x<0 || y<0 || x>=w || y>=h ? NaN : neutral[y*w+x];
+        };
+        let low=255, high=0, transitions=0, prior=sample(.08);
+        for (let j=3;j<=28;j++) {
+          const value=sample(j/31);
+          low=Math.min(low,value);
+          high=Math.max(high,value);
+          if (Math.abs(value-prior)>24) transitions++;
+          prior=value;
+        }
+        if (transitions>=4 && high-low>30) inkRows++;
+        const outerLeft=sample(-5/length), outerRight=sample(1+5/length);
+        const left=Math.max(sample(3/length),sample(6/length))-outerLeft;
+        const right=Math.max(sample(1-3/length),sample(1-6/length))-outerRight;
+        if (Math.min(Math.abs(left),Math.abs(right))<9 || left*right<=0 ||
+          Math.abs(high-(outerLeft+outerRight)/2)<8) continue;
+        last=d;
+        supported++;
+      }
+      if (last<9 || inkRows<2 || supported<last*.64) continue;
+      if (last>=limit-1) frame.review=true;
+      rails.forEach(({x,y,dx,dy},i)=>{
+        result[end[i]]=[clamp((x+.5+dx*(last+1))/w,0,1),clamp((y+.5+dy*(last+1))/h,0,1)];
+      });
+    }
+    return valid(result) ? result : points;
+  }
+
+  // A transition is centered between desk and paper. After the safety check
+  // put the sampling boundary just inside the sheet (under one preview pixel).
+  function paperSide(frame,points) {
+    const distance=(a,b)=>Math.hypot((a[0]-b[0])*frame.width,(a[1]-b[1])*frame.height);
+    return points.map((corner,i)=>{
+      const next=points[(i+1)%4], prev=points[(i+3)%4];
+      const a=Math.min(.005,.78/distance(corner,next)), b=Math.min(.005,.78/distance(corner,prev));
+      return corner.map((v,j)=>v+a*(next[j]-v)+b*(prev[j]-v));
+    });
+  }
+
+  // Inspect each edge for repeated light/dark transitions on paper. A QR
+  // pattern, printed header, or line of text reaching the crop deserves a
+  // review, even when the projected corners themselves look plausible.
+  function examineMargins(frame,points,mids) {
+    const {width:w,height:h,neutral}=frame;
+    const reference=edgeMidpoints(points);
+    for (let side=0;side<4;side++) {
+      const [x,y]=points[side], [a,b]=points[(side+1)%4];
+      const dx=(a-x)*w, dy=(b-y)*h, length=Math.hypot(dx,dy);
+      const bx=(mids[side][0]-reference[side][0])*w, by=(mids[side][1]-reference[side][1])*h;
+      const count=Math.min(180,Math.round(length*.8));
+      let printed=0;
+      const clipped=Math.min(x,a,y,b)<.005 || Math.max(x,a,y,b)>.995;
+      for (let d=2;d>=-9;d--) {
+        let changes=0, light=0, n=0, prior;
+        for (let j=1;j<count;j++) {
+          const t=j/count, curve=4*t*(1-t);
+          const col=Math.floor(x*w+t*dx+bx*curve-dy*d/length);
+          const row=Math.floor(y*h+t*dy+by*curve+dx*d/length);
+          if (col<0 || row<0 || col>=w || row>=h) continue;
+          const tone=neutral[row*w+col];
+          if (tone>130) light++;
+          if (Math.abs(tone-prior)>30 && Math.max(tone,prior)>125) changes++;
+          prior=tone;
+          n++;
+        }
+        if (light>n*.29 && changes>=Math.max(5,n*.075)) {
+          if (d<=0 || clipped) printed++;
+          else frame.tight=true;
+        }
+      }
+      if (printed>=(clipped?1:2)) frame.review=true;
+    }
+  }
+
   // Find an oblique notebook gutter from repeated rules ending on both sides
   // of a blank strip. Only isolate a leaf if the facing page runs off frame.
   function notebookLeaf(source, points) {
@@ -402,17 +609,19 @@ const Scan = (() => {
     let winner = null, best = 0, edgeCount = 0;
     const candidates = new Set();
     for (const channel of ['neutral','light','paper','inverted']) {
-      if (winner && (channel==='inverted' || (channel==='paper' && edgeCount===4))) break;
-      if (channel==='paper' && borderTone(frame.neutral,width,height)<145) continue;
+      if (winner && channel==='inverted') break;
       const polarity = channel === 'inverted' ? -1 : 1;
       const values = channel==='paper' ? bridgeInk(frame.neutral.map((ink,i)=>
         Math.max(0,ink-.65*(frame.light[i]-ink))),width,height)
         : polarity === 1 ? frame[channel] : Uint8Array.from(frame.light, light => 255-light);
       const split = splitThreshold(values);
       const border=borderTone(values,width,height);
-      const thresholds=new Set(channel==='paper' ? [] : [split,Math.max(4,split-30),Math.min(245,split+18)]);
-      if (channel==='paper' || border>split || polarity<0) thresholds.add(Math.min(249,border+5));
-      if (channel==='paper') thresholds.add(border+1);
+      const thresholds=new Set(channel==='paper' ? [split] : [split,Math.max(4,split-30),Math.min(245,split+18)]);
+      if (border>split || polarity<0) thresholds.add(Math.min(249,border+5));
+      if (channel==='paper') {
+        thresholds.add(Math.max(30,split-48));
+        if (border>145) { thresholds.add(Math.min(249,border+5)); thresholds.add(border+1); }
+      }
       for (const threshold of thresholds) {
         const seen = new Uint8Array(values.length), queue = new Int32Array(values.length);
         for (let start = 0; start < values.length; start++) {
@@ -454,19 +663,8 @@ const Scan = (() => {
         }
       }
     }
-    if (winner && edgeCount<4 && frame.polarity>0) winner=fitPerimeter(frame,recoverClippedCorner(frame,winner),frame.polarity);
-    else if (winner && edgeCount===4 && narrow(source,winner)) {
-      // A missing tip on a long receipt can bias a short end by several
-      // degrees. Refit only mismatched ends, keeping genuine bowed edges.
-      const angle=(a,b)=>Math.atan2((winner[b][1]-winner[a][1])*height,(winner[b][0]-winner[a][0])*width);
-      if (Math.abs(angle(0,1)-angle(3,2))>.055) {
-        const before=traceEdges(frame,winner,frame.polarity).strengths;
-        const fitted=fitPerimeter(frame,winner,frame.polarity);
-        const after=traceEdges(frame,fitted,frame.polarity).strengths;
-        if (after.every((strength,i)=>strength>=before[i]*.92) &&
-            after[0]+after[2]>before[0]+before[2]) winner=fitted;
-      }
-    }
+    if (winner && edgeCount<4 && frame.polarity>0 && winner.some(([x])=>x<=.025 || x>=.975))
+      winner=fitPerimeter(frame,recoverClippedCorner(frame,winner),frame.polarity);
     const area=winner ? (cross(winner[0],winner[1],winner[2])+cross(winner[0],winner[2],winner[3]))*.5 : 0;
     // Check for the whole page first. A crease or ruled column inside a larger
     // sheet can otherwise look like the long edge of a narrow receipt.
@@ -485,13 +683,31 @@ const Scan = (() => {
       }
     }
     if (winner) {
+      const model=!frame.leaf && outlineModel(frame,winner,frame.polarity);
+      if (model) winner=model.points;
+      if (!frame.leaf && narrow(source,winner)) winner=receiptEnds(frame,winner);
       const {midpoints,strengths}=traceEdges(frame,winner,frame.polarity);
       if (frame.leaf) {
         const straight=edgeMidpoints(winner);
         const gutter=winner[1][0]>.975 ? 3 : 1;
         midpoints[gutter]=straight[gutter];
-      } else if (narrow(source,winner) && edgeCount===4 && strengths.every(n=>n>9) &&
-        !inkBeyondSides(frame,winner)) frame.receipt=winner;
+      } else {
+        const straight=edgeMidpoints(winner);
+        straight.forEach(([x,y],i)=>{
+          const side=model?.sides[i];
+          midpoints[i]=side ? [clamp(x+side.nx*side.bend/width,0,1),clamp(y+side.ny*side.bend/height,0,1)] : [x,y];
+        });
+        if (narrow(source,winner) && strengths.every((n,i)=>n>9 || model?.sides[i].hits>=23) &&
+          !inkBeyondSides(frame,winner)) frame.receipt=winner;
+        examineMargins(frame,winner,midpoints);
+        if (frame.receipt && !frame.review && !frame.tight) {
+          winner=frame.receipt=paperSide(frame,winner);
+          edgeMidpoints(winner).forEach(([x,y],i)=>{
+            midpoints[i][0]+=x-straight[i][0];
+            midpoints[i][1]+=y-straight[i][1];
+          });
+        }
+      }
       frame.mids=midpoints;
     }
     frame.detected=winner;
@@ -685,7 +901,7 @@ const Scan = (() => {
     return maps;
   }
 
-  function straighten(source, points, midpoints, inset = 0, autoFlatten = false) {
+  function straighten(source, points, midpoints, inset = 0, autoFlatten = false, model = null) {
     const distance = ([x,y],[a,b]) => Math.hypot((x-a)*source.width,(y-b)*source.height);
     let w = Math.max(distance(points[0],points[1]),distance(points[3],points[2]));
     let h = Math.max(distance(points[0],points[3]),distance(points[1],points[2]));
@@ -700,12 +916,13 @@ const Scan = (() => {
       if (aspect > w/h) w = Math.min(w*1.35,h*aspect);
       else h = Math.min(h*1.35,w/aspect);
     }
+    if (model?.extra) h *= 1+2*model.extra;
     const scale = Math.min(1,4608/Math.max(w,h),Math.sqrt(14e6/(w*h)));
     const width = Math.max(1,Math.round(w*scale)), height = Math.max(1,Math.round(h*scale));
     const neutral = edgeMidpoints(points);
     const bends = neutral.map(([x,y],i) => [(midpoints?.[i]?.[0] ?? x)-x,(midpoints?.[i]?.[1] ?? y)-y]);
     const curved = bends.some(([x,y]) => Math.abs(x)+Math.abs(y) > 1e-6);
-    const full = !curved && points.every(([x,y],i) => x === [0,1,1,0][i] && y === [0,0,1,1][i]);
+    const full = !model && !curved && points.every(([x,y],i) => x === [0,1,1,0][i] && y === [0,0,1,1][i]);
     if (full && width === source.width && height === source.height) return source;
     const output = canvas(width,height), ctx = pixels(output);
     if (full) {
@@ -713,17 +930,34 @@ const Scan = (() => {
       ctx.drawImage(source,0,0,output.width,output.height);
       return output;
     }
-    const warp=autoFlatten && ruledWarp(source,points,midpoints,width,height);
+    const map = model && Flatten.prepare(model,width,height);
+    const lines = !!map?.rows;
+    const surface = !!map && !lines;
+    const columns = Float64Array.from({length:width},(_,x)=>inset+(x+.5)/width*(1-2*inset));
+    const warp=autoFlatten && !map && ruledWarp(source,points,midpoints,width,height);
     const image = ctx.createImageData(output.width,output.height);
     const input = pixels(source).getImageData(0,0,source.width,source.height).data;
     for (let y = 0, at = 0; y < output.height; y++) {
       const row = inset+(y+.5)/output.height*(1-2*inset);
+      const baseline = lines ? map.rows[y] : row, slope = lines ? map.shifts[y] : 0;
+      const bow = lines ? map.curves[y] : 0;
       const fade = Math.min(1,row*16,(1-row)*16);
       const segment=warp ? row*(warp.length-1) : 0, index=Math.floor(segment), mix=segment-index;
       const above=warp && warp[index], below=warp && warp[index+1];
       for (let x = 0; x < output.width; x++,at += 4) {
-        const v = warp ? row+fade*((1-mix)*above[x]+mix*below[x]) : row;
-        const u = inset+(x+.5)/output.width*(1-2*inset), z = 1+g*u+k*v;
+        let v = warp ? row+fade*((1-mix)*above[x]+mix*below[x]) : row;
+        let u = columns[x];
+        if (lines) {
+          v = baseline+(u-.5)*(slope+(u-.5)*bow);
+          if (v<0 || v>1) {
+            image.data[at]=image.data[at+1]=image.data[at+2]=image.data[at+3]=255;
+            continue;
+          }
+        } else if (surface) {
+          u = Flatten.coordinate(u,model.left.anchor,model.right.anchor,map.left[y],map.right[y]);
+          v = Flatten.coordinate(v,model.top.anchor,model.bottom.anchor,map.top[x],map.bottom[x]);
+        }
+        const z = 1+g*u+k*v;
         let px = (a*u+b*v+c)/z, py = (d*u+e*v+f)/z;
         if (curved) {
           const bendV = 4*v*(1-v);
@@ -830,6 +1064,7 @@ const Scan = (() => {
     const saved=transferred.get(source);
     if (saved?.points===points) return Boolean(saved.review);
     const frame=previews.get(source);
+    if (frame?.detected===points && frame.review) return true;
     if (!frame || frame.leaf===points || frame.receipt===points) return false;
     return narrow(source,points);
   }

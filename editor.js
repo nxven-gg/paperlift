@@ -475,7 +475,7 @@ const PaperEditor = (() => {
         const ctx = background.getContext('2d');
         ctx.drawImage(surface,0,0); unicodeNotes.forEach(item => paintItem(ctx,item,surface.width,surface.height,false));
       }
-      const photo = await image(background, page.filter === 'bw' && background === surface);
+      const photo = await image(background, ['bw','receipt','gray'].includes(page.filter) && background === surface);
       if (background !== surface) background.width = background.height = 1;
       const commands = ['q 1 0 0 1 '+offsetX+' '+offsetY+' cm','q '+w+' 0 0 '+h+' 0 0 cm /Paper Do Q'];
       if (recognize) {

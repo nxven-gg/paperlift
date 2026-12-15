@@ -46,7 +46,8 @@
 .mode-tabs [aria-pressed="true"]{color:var(--accent);border-color:var(--accent)}
 #scan-settings{display:flex;flex-wrap:wrap;align-items:center;gap:14px 18px}
 .filters{flex-wrap:nowrap;gap:2px;padding:4px;border-radius:12px;background:#f2f3fa;flex:auto}
-.filters button{flex:1;min-height:37px;border:1px solid transparent;background:transparent;border-radius:9px;padding:5px 10px;font-size:.845rem;color:#535b74}
+.filters button{flex:1;min-height:37px;border:1px solid transparent;background:transparent;border-radius:9px;padding:5px 6px;font-size:.845rem;color:#535b74}
+.filters [data-filter="receipt"]{flex-grow:1.24}
 .filters [aria-pressed="true"]{background:white;color:#473ad2;box-shadow:0 1px 4px #1319511a;border-color:#e6e6f1}
 .adjust-row{flex:auto}
 .adjust-row button{flex:auto;font-size:.855rem;padding-inline:11px}
@@ -57,6 +58,8 @@
 .tuning input,.tuning select{min-height:38px;padding:7px;font-weight:450}
 .tuning input{width:72px}
 #apply-look{margin-left:auto}
+.tuning .flatten-setting{min-height:40px;cursor:pointer}
+.tuning .flatten-setting input{width:18px;min-height:18px;margin:0;accent-color:var(--accent)}
 #filter-hint{margin-top:-5px}
 #annotation-tools{padding:0;border:0;background:white}
 #annotation-tools .pe-tools button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
@@ -176,7 +179,7 @@ video{display:block;object-fit:contain;width:100%;height:min(55vh,540px);height:
  .pe-tools .icon{display:none}
  #resolution{font-size:.73rem}
  #viewbar button{padding:2px 5px;font-size:.79rem;gap:5px}
- .filters button{font-size:.785rem;padding-inline:3px}
+ .filters button{font-size:.785rem;padding-inline:1px}
  .dialog-body{padding:16px}
  .camera-buttons{padding:7px 10px 13px;gap:6px}
  .camera-buttons button{padding-inline:8px}

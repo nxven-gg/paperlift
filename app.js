@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const state = {pages: [], selected: null, busy: false, stream: null, cameraAttempt: 0, detail: false, mode: 'scan'};
+const previewLimit = Processing.previewLimit;
 const view = $('view');
 const context = view.getContext('2d');
 let statusTimer;
@@ -12,7 +13,7 @@ const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => reque
 const labels = ['Top left', 'Top right', 'Bottom right', 'Bottom left'];
 
 function pageFromImage(source, name, points = Scan.box()) {
-  return {source, name, points, mids: Scan.edgeMidpoints(points), cropping: false, filter: 'clean', rotation: 0, annotations: [], showCurves: true};
+  return {source, name, points, mids: Scan.edgeMidpoints(points), cropping: false, filter: 'pro', rotation: 0, annotations: [], showCurves: true};
 }
 
 async function detectCrop(source) {
@@ -39,8 +40,8 @@ async function newPage(source, name, file) {
 // Camera frames have no backing file. Archive them losslessly off the active page.
 function compactPhoto(page, file) {
   const source = page.source;
-  if (Math.max(source.width,source.height) <= 1440) return;
-  const small = page.previewSource || copyImage(source,source.width,source.height,1440);
+  if (Math.max(source.width,source.height) <= previewLimit) return;
+  const small = page.previewSource || copyImage(source,source.width,source.height,previewLimit);
   page.source = small;
   page.originalFile = file;
 }
@@ -56,7 +57,7 @@ function originalView(page) {
 function renderOptions(page) {
   return {points:page.points, mids:page.mids, automatic:!!page.autoCrop,
     receipt:!!page.autoCrop && !!page.detectedCrop?.receipt, digital:page.digital && !page.autoCrop,
-    angle:page.fineAngle || 0, filter:page.filter, rotation:page.rotation, strength:page.inkStrength};
+    flatten:page.flatten !== false, angle:page.fineAngle || 0, filter:page.filter, rotation:page.rotation, strength:page.inkStrength};
 }
 
 // One preview and one export render at most. Ignore late results from a previous
@@ -70,8 +71,8 @@ function renderPage(page, full) {
   const entry = {key};
   page[slot] = entry;
   const source = page.source;
-  const original = full || Math.max(source.width,source.height) <= 1440;
-  const input = original ? source : (page.previewSource ??= copyImage(source,source.width,source.height,1440));
+  const original = full || Math.max(source.width,source.height) <= previewLimit;
+  const input = original ? source : (page.previewSource ??= copyImage(source,source.width,source.height,previewLimit));
   const unchanged = options.digital && !options.angle && !options.rotation && options.filter === 'color'
     && !page.customCrop;
   if (unchanged && !(full && page.originalFile)) entry.image = input;
@@ -182,7 +183,7 @@ function paint() {
   }
   const stage = $('editor');
   const dpi = Math.min(3, window.devicePixelRatio || 1);
-  const maxHeight = Math.max(265, Math.min(610, window.innerHeight * (window.innerWidth < 780 ? .48 : .55)));
+  const maxHeight = Math.max(265, Math.min(720, window.innerHeight * (window.innerWidth < 780 ? .56 : .62)));
   const fit = Math.min(1, maxHeight / image.height, Math.max(1, stage.clientWidth - (page.cropping ? 48 : 32)) / image.width);
   // Detail mode shows a source pixel at least once per device pixel.
   const scale = state.detail ? Math.max(fit, 1 / dpi) : fit;
@@ -423,8 +424,9 @@ function syncCropTools(page) {
   $('undo-crop').disabled = !page.cropHistory?.length;
   $('cancel-crop').hidden = !page.cropBefore;
   $('curve-crop').setAttribute('aria-pressed',String(Boolean(page.showCurves)));
-  $('crop-hint').textContent = page.showCurves
-    ? 'Drag a square onto the curved edge. It stays there when you move a corner.'
+  $('crop-hint').textContent = page.detectedCrop?.review && page.autoCrop
+    ? 'Print may run past the crop. Check both ends and drag the handles out to include all the text.'
+    : page.showCurves ? 'Drag a square onto the curved edge. It stays there when you move a corner.'
     : 'Drag the four corners onto the paper. A close-up appears while you drag.';
   for (const handle of $('handles').querySelectorAll('.mid')) handle.hidden = !page.showCurves;
 }
@@ -640,7 +642,8 @@ $('auto-clean').addEventListener('click', async () => {
   }
   setPoints(page,crop.points,crop.mids,true);
   page.fineAngle = 0;
-  page.filter = crop.receipt ? 'receipt' : 'clean';
+  page.flatten = true;
+  page.filter = crop.receipt ? 'receipt' : 'pro';
   showPage(page);
   status('Page cropped, straightened, and cleaned.');
 });
@@ -648,6 +651,13 @@ for (const button of document.querySelectorAll('[data-filter]')) button.addEvent
   state.selected.filter = button.dataset.filter;
   state.compare = false;
   showPage(state.selected);
+});
+$('flatten').addEventListener('change', () => {
+  const page = state.selected;
+  if (!page || PaperEditor.hasAnnotations(page)) return;
+  page.flatten = $('flatten').checked;
+  state.compare = false;
+  paint();
 });
 $('rotate').addEventListener('click', () => {
   PaperEditor.rotate(state.selected);
@@ -661,13 +671,18 @@ function syncMode() {
   $('mode-edit').setAttribute('aria-pressed', String(editing));
   $('scan-settings').hidden = editing;
   $('auto-clean').disabled = !state.selected || PaperEditor.hasAnnotations(state.selected);
+  const flatten = $('flatten');
+  flatten.closest('label').hidden = !state.selected || !!(state.selected.digital && !state.selected.autoCrop);
+  flatten.checked = state.selected?.flatten !== false;
+  flatten.disabled = !state.selected || PaperEditor.hasAnnotations(state.selected);
   $('ink-strength').value = state.selected?.inkStrength ?? 'normal';
   const filter = state.selected?.filter;
   $('ink-strength').disabled = !filter || filter === 'color';
   $('compare').hidden = editing;
   $('filter-hint').textContent = ({
+    pro: 'Darkens small print and clears shadows while keeping ink colors.',
     clean: 'Balances shadows and keeps pen colors. Try Receipt for faded print.',
-    receipt: 'Boosts faint thermal print. Use Fit scan for long receipts.',
+    receipt: 'Restores faded print. Choose Fit scan to keep the receipt long and narrow.',
     color: 'Keeps the original colors and shading.',
     gray: 'Balances the paper tone and removes color.',
     bw: 'For high-contrast text. Try Soft ink for thin strokes.'
