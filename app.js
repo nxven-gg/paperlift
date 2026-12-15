@@ -10,21 +10,33 @@ function pageFromImage(source, name, points = Scan.box()) {
   return {source, name, points, mids: Scan.edgeMidpoints(points), cropping: false, filter: 'clean', rotation: 0, annotations: [], straight: null, finished: null};
 }
 
-function newPage(source, name) {
+function detectCrop(source) {
   const detected = Scan.detect(source);
-  const page = pageFromImage(source, name, detected ?? Scan.box());
-  page.cropping = !detected;
-  page.autoCrop = Boolean(detected);
-  if (detected) page.mids = Scan.trace(source, detected);
-  page.detectedCrop = detected ? {points:detected,mids:page.mids} : null;
+  return detected ? {points:detected,mids:Scan.trace(source,detected),review:Scan.needsCropReview(source,detected)} : null;
+}
+
+function newPage(source, name) {
+  const crop = detectCrop(source);
+  const page = pageFromImage(source, name, crop?.points ?? Scan.box());
+  page.cropping = !crop || crop.review;
+  page.autoCrop = Boolean(crop);
+  if (crop) page.mids = crop.mids;
+  page.detectedCrop = crop;
   return page;
 }
 
 function rendered(page) {
-  page.straight ??= Scan.deskew(Scan.straighten(page.source, page.points, page.mids, page.autoCrop ? .005 : 0),page.fineAngle);
+  page.straight ??= straightenPage(page,page.source);
   if (!page.rotation && page.filter === 'color') return page.straight;
   page.finished ??= Scan.finish(page.straight, page.filter, page.rotation,page.inkStrength);
   return page.finished;
+}
+
+function straightenPage(page,source) {
+  const receipt = page.autoCrop && Scan.isReceipt(page.source,page.points);
+  const inset = page.autoCrop && !receipt ? .005 : 0;
+  const corrected = Scan.straighten(source,page.points,page.mids,inset);
+  return Scan.deskew(corrected,page.fineAngle,!receipt);
 }
 
 function scanPreview(page) {
@@ -34,7 +46,7 @@ function scanPreview(page) {
   const key = [page.points,page.mids,page.autoCrop,page.fineAngle,page.rotation,page.filter,page.inkStrength];
   if (page.preview?.key.every((value,index)=>value===key[index])) return page.preview.image;
   page.previewSource ??= copyImage(source,source.width,source.height,1280);
-  const corrected = Scan.deskew(Scan.straighten(page.previewSource,page.points,page.mids,page.autoCrop ? .005 : 0),page.fineAngle);
+  const corrected = straightenPage(page,page.previewSource);
   const image = Scan.finish(corrected,page.filter,page.rotation,page.inkStrength);
   page.preview = {key,image};
   return image;
@@ -429,10 +441,7 @@ $('zoom').addEventListener('click', () => { state.detail = !state.detail; paint(
 
 $('detect').addEventListener('click', () => {
   const page = state.selected;
-  if (page.detectedCrop === undefined) {
-    const points = Scan.detect(page.source);
-    page.detectedCrop = points ? {points,mids:Scan.trace(page.source,points)} : null;
-  }
+  if (page.detectedCrop === undefined) page.detectedCrop = detectCrop(page.source);
   if (!page.detectedCrop) {
     status('Auto crop could not find the page. Drag the corners to set the crop.');
     return;
@@ -488,6 +497,23 @@ $('recrop').addEventListener('click', () => {
   $('editor').scrollIntoView({block:'nearest'});
   $('handles').firstElementChild.focus({preventScroll:true});
 });
+$('auto-clean').addEventListener('click', () => {
+  const page = state.selected;
+  if (!page || PaperEditor.hasAnnotations(page)) return;
+  if (page.detectedCrop === undefined) page.detectedCrop = detectCrop(page.source);
+  const crop = page.detectedCrop;
+  if (!crop || crop.review) {
+    $('recrop').click();
+    if (crop) $('detect').click();
+    status('Check all four paper edges before applying the crop.');
+    return;
+  }
+  setPoints(page,crop.points,crop.mids,true);
+  page.fineAngle = 0;
+  page.filter = 'clean';
+  showPage(page);
+  status('Page cropped, straightened, and cleaned.');
+});
 for (const button of document.querySelectorAll('[data-filter]')) button.addEventListener('click', () => {
   state.selected.filter = button.dataset.filter;
   state.selected.finished = null;
@@ -504,6 +530,7 @@ function syncMode() {
   $('mode-scan').setAttribute('aria-pressed', String(!editing));
   $('mode-edit').setAttribute('aria-pressed', String(editing));
   $('scan-settings').hidden = editing;
+  $('auto-clean').disabled = !state.selected || PaperEditor.hasAnnotations(state.selected);
   $('ink-strength').value = state.selected?.inkStrength ?? 'normal';
   $('ink-strength').disabled = !['clean','bw'].includes(state.selected?.filter);
   $('rebuild-controls').hidden = !editing;

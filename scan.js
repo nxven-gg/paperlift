@@ -145,8 +145,104 @@ const Scan = (() => {
 
   function trace(source,points) {
     const frame = preview(source);
-    if (frame.leaf === points) return edgeMidpoints(points);
+    if (frame.leaf === points || frame.receipt === points) return edgeMidpoints(points);
     return traceEdges(frame,points,frame.polarity).midpoints;
+  }
+
+  // Thin receipts can be split into multiple blobs by print and shadows.
+  // Look for four continuous paper transitions independently of the fill.
+  function receiptOutline({width:w,height:h,light,neutral}) {
+    if (h<150 || w<85) return null;
+    const first = candidates(false), last = candidates(true);
+    let best = null, bestScore = 0;
+
+    function candidates(horizontal) {
+      const length=horizontal?w:h, breadth=horizontal?h:w;
+      const edges=[];
+      const pixel=(x,y)=>horizontal?x*w+y:y*w+x;
+      for (let along=3; along<length-3; along+=2) {
+        for (let across=4; across<breadth-4; across++) {
+          const response = channel => {
+            const a=channel[pixel(across-2,along)]+channel[pixel(across-3,along)];
+            const b=channel[pixel(across+2,along)]+channel[pixel(across+3,along)];
+            return (b-a)*.5;
+          };
+          const gray=response(light), chrome=response(neutral);
+          const delta=Math.abs(gray)>Math.abs(chrome) ? gray : chrome;
+          if (Math.abs(delta)>=8) edges.push([along-length/2,across,delta]);
+        }
+      }
+      const margin=Math.ceil(length*.45), bins=breadth+2*margin+5;
+      const ranked=[[],[]];
+      for (let step=-18;step<=18;step++) {
+        const slope=step*.041;
+        const positive=new Float32Array(bins), negative=new Float32Array(bins);
+        for (const [position,across,delta] of edges) {
+          const at=Math.round(across-position*slope)+margin;
+          (delta>0?positive:negative)[at]+=Math.min(Math.abs(delta),42);
+        }
+        [positive,negative].forEach((votes,sign)=>{
+          for (let i=1;i<bins-2;i++) {
+            const score=(votes[i-1]+votes[i]+votes[i+1])/length;
+            if (score>1.2 && votes[i]>=votes[i-1] && votes[i]>=votes[i+1]) {
+              ranked[sign].push({slope,center:i-margin,score,origin:length/2});
+            }
+          }
+        });
+      }
+      return ranked.map(lines=>{
+        const unique=[];
+        for (const line of lines.sort((a,b)=>b.score-a.score)) {
+          if (unique.some(other=>Math.abs(other.center-line.center)<5 &&
+            Math.abs(other.slope-line.slope)*length<11)) continue;
+          unique.push(line);
+          if (unique.length===18) break;
+        }
+        return unique;
+      });
+    }
+
+    function intersection(vertical,horizontal) {
+      const a=vertical.center-vertical.origin*vertical.slope;
+      const b=horizontal.center-horizontal.origin*horizontal.slope;
+      const x=(a+vertical.slope*b)/(1-vertical.slope*horizontal.slope);
+      return [x,b+horizontal.slope*x];
+    }
+    function strength(a,b,polarity) {
+      const dx=b[0]-a[0], dy=b[1]-a[1], length=Math.hypot(dx,dy);
+      const nx=-dy/length, ny=dx/length;
+      let good=0, total=0;
+      const at=(x,y)=>Math.round(y)*w+Math.round(x);
+      for (let i=1;i<=19;i++) {
+        const x=a[0]+dx*i/20, y=a[1]+dy*i/20;
+        if (x<5 || y<5 || x>w-6 || y>h-6) continue;
+        const inner=at(x+4*nx,y+4*ny), outer=at(x-4*nx,y-4*ny);
+        const delta=Math.max(polarity*(light[inner]-light[outer]),polarity*(neutral[inner]-neutral[outer]));
+        if (delta>=8) { good++; total+=Math.min(delta,55); }
+      }
+      return good>=13 ? total/19 : 0;
+    }
+    for (const sign of [0,1]) {
+      const polarity=sign===0?1:-1;
+      for (const left of first[sign]) for (const right of first[1-sign]) {
+        if (right.center-left.center<w*.08 || Math.abs(right.slope-left.slope)>.37) continue;
+        for (const top of last[sign]) for (const bottom of last[1-sign]) {
+          if (bottom.center-top.center<h*.30 || Math.abs(bottom.slope-top.slope)>.82) continue;
+          const corners=[intersection(left,top),intersection(right,top),intersection(right,bottom),intersection(left,bottom)];
+          if (corners.some(([x,y])=>x<1 || x>w-2 || y<1 || y>h-2)) continue;
+          const distance=(i,j)=>Math.hypot(corners[i][0]-corners[j][0],corners[i][1]-corners[j][1]);
+          const wide=(distance(0,1)+distance(3,2))*.5, tall=(distance(0,3)+distance(1,2))*.5;
+          if (wide/tall>.63 || wide/tall<.16 || tall<h*.44 || wide* tall < w*h*.085) continue;
+          const quad=corners.map(([x,y])=>[(x+.5)/w,(y+.5)/h]);
+          if (!valid(quad,.075)) continue;
+          const scores=corners.map((point,i)=>strength(point,corners[(i+1)%4],polarity));
+          if (scores.some(value=>value<7)) continue;
+          const score=(Math.min(...scores)*2+scores.reduce((a,b)=>a+b,0))*Math.sqrt(wide*tall/(w*h));
+          if (score>bestScore) { bestScore=score; best=quad; }
+        }
+      }
+    }
+    return best;
   }
 
   // Find an oblique notebook gutter from repeated rules ending on both sides
@@ -203,6 +299,8 @@ const Scan = (() => {
 
   function detect(source) {
     const frame = preview(source), {width,height} = frame;
+    frame.receipt = receiptOutline(frame);
+    if (frame.receipt) return frame.receipt;
     let winner = null, best = 0;
     const candidates = new Set();
     for (const channel of ['neutral','light','inverted']) {
@@ -461,8 +559,8 @@ const Scan = (() => {
     return Math.abs(angle)<.15 || best<zero*1.025 ? 0 : -angle;
   }
 
-  function deskew(source, fineAngle = 0) {
-    const angle=deskewAngle(source)+fineAngle;
+  function deskew(source, fineAngle = 0, auto = true) {
+    const angle=(auto ? deskewAngle(source) : 0)+fineAngle;
     if (Math.abs(angle)<.05) return source;
     const radians=angle*Math.PI/180, sin=Math.abs(Math.sin(radians)), cos=Math.cos(radians);
     const w=source.width, h=source.height;
@@ -542,5 +640,13 @@ const Scan = (() => {
   }
 
 
-  return {box,canvas,pixels,clamp,valid,detect,trace,edgeMidpoints,straighten,deskew,finish};
+  const isReceipt = (source,points) => Boolean(points && previews.get(source)?.receipt === points);
+  function needsCropReview(source,points) {
+    const frame = previews.get(source);
+    if (!frame || frame.leaf===points || frame.receipt===points) return false;
+    const length = (i,j)=>Math.hypot(
+      (points[i][0]-points[j][0])*source.width,(points[i][1]-points[j][1])*source.height);
+    return (length(0,1)+length(2,3))/(length(0,3)+length(1,2)) < .66;
+  }
+  return {box,canvas,pixels,clamp,valid,detect,trace,edgeMidpoints,straighten,deskew,finish,isReceipt,needsCropReview};
 })();
