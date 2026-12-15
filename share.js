@@ -102,10 +102,11 @@ const PaperShare = (() => {
     const metadata = [], blobs = [];
     let bytes = 0, totalPixels = 0;
     for (const page of pages) {
-      const pixels = page.image.width * page.image.height;
+      const source = page.render ? await page.render() : page.image;
+      const pixels = source.width * source.height;
       totalPixels += pixels;
       if (pixels > 36_000_000 || totalPixels > 250_000_000) throw new Error('These pages exceed the editable copy size limit. Share fewer pages at a time.');
-      const image = await imageBlob(page.image, longestSide, quality);
+      const image = await imageBlob(source, longestSide, quality);
       bytes += image.size;
       if (bytes > maxFile) throw new Error('This copy exceeds 100 MB. Share fewer pages at a time.');
       metadata.push({name: safeName(page.name, 'Page'), type: image.type, bytes: image.size, annotations: cleanAnnotations(page.annotations)});

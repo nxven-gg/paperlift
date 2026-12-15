@@ -2,63 +2,112 @@ const $ = (id) => document.getElementById(id);
 const state = {pages: [], selected: null, busy: false, stream: null, cameraAttempt: 0, detail: false, mode: 'scan'};
 const view = $('view');
 const context = view.getContext('2d');
-const status = (message = '') => { $('status').textContent = message; };
+let statusTimer;
+function status(message = '') {
+  clearTimeout(statusTimer);
+  $('status').textContent = message;
+  if (!state.busy) statusTimer = setTimeout(()=>{ $('status').textContent = ''; }, message.length > 50 ? 5000 : 1800);
+}
 const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 const labels = ['Top left', 'Top right', 'Bottom right', 'Bottom left'];
 
 function pageFromImage(source, name, points = Scan.box()) {
-  return {source, name, points, mids: Scan.edgeMidpoints(points), cropping: false, filter: 'clean', rotation: 0, annotations: [], straight: null, finished: null};
+  return {source, name, points, mids: Scan.edgeMidpoints(points), cropping: false, filter: 'clean', rotation: 0, annotations: [], showCurves: true};
 }
 
-function detectCrop(source) {
-  const detected = Scan.detect(source);
-  return detected ? {points:detected,mids:Scan.trace(source,detected),review:Scan.needsCropReview(source,detected)} : null;
+async function detectCrop(source) {
+  const reduced = copyImage(source,source.width,source.height,480);
+  const crop = await Processing.process(reduced,{detect:true});
+  if (crop) Scan.remember(source,crop);
+  return crop || null;
 }
 
-function newPage(source, name) {
-  const crop = detectCrop(source);
+async function newPage(source, name, file) {
+  const crop = await detectCrop(source);
   const page = pageFromImage(source, name, crop?.points ?? Scan.box());
   page.cropping = !crop || crop.review;
   page.autoCrop = Boolean(crop);
   if (crop) page.mids = crop.mids;
   page.detectedCrop = crop;
+  if (crop?.receipt) page.filter = 'receipt';
+  if (file) compactPhoto(page,file);
   return page;
 }
 
-function rendered(page) {
-  page.straight ??= straightenPage(page,page.source);
-  if (!page.rotation && page.filter === 'color') return page.straight;
-  page.finished ??= Scan.finish(page.straight, page.filter, page.rotation,page.inkStrength);
-  return page.finished;
-}
-
-function straightenPage(page,source) {
-  const receipt = page.autoCrop && Scan.isReceipt(page.source,page.points);
-  const inset = page.autoCrop && !receipt ? .005 : 0;
-  const corrected = Scan.straighten(source,page.points,page.mids,inset);
-  return Scan.deskew(corrected,page.fineAngle,!receipt);
-}
-
-function scanPreview(page) {
+// Holding a decoded 12 MP RGBA canvas costs 48 MB per page. Keep the original
+// file and a working preview for large photos, decoding only on full renders.
+// Camera frames have no backing file. Archive them losslessly off the active page.
+function compactPhoto(page, file) {
   const source = page.source;
-  const scale = Math.min(1, 1280/Math.max(source.width,source.height));
-  if (scale === 1 || state.detail) return rendered(page);
-  const key = [page.points,page.mids,page.autoCrop,page.fineAngle,page.rotation,page.filter,page.inkStrength];
-  if (page.preview?.key.every((value,index)=>value===key[index])) return page.preview.image;
-  page.previewSource ??= copyImage(source,source.width,source.height,1280);
-  const corrected = straightenPage(page,page.previewSource);
-  const image = Scan.finish(corrected,page.filter,page.rotation,page.inkStrength);
-  page.preview = {key,image};
-  return image;
+  if (Math.max(source.width,source.height) <= 1440) return;
+  const small = page.previewSource || copyImage(source,source.width,source.height,1440);
+  page.source = small;
+  page.originalFile = file;
+}
+function originalView(page) {
+  if (!page.originalView) {
+    const entry = {};
+    entry.promise = loadImage(page.originalFile).then(image => entry.image = image);
+    page.originalView = entry;
+  }
+  return page.originalView;
 }
 
-// Keep only the visible page's full-resolution processing buffers between actions.
+function renderOptions(page) {
+  return {points:page.points, mids:page.mids, automatic:!!page.autoCrop,
+    receipt:!!page.autoCrop && !!page.detectedCrop?.receipt, digital:page.digital && !page.autoCrop,
+    angle:page.fineAngle || 0, filter:page.filter, rotation:page.rotation, strength:page.inkStrength};
+}
+
+// One preview and one export render at most. Ignore late results from a previous
+// filter, crop or page, and never use the reduced preview in a PDF.
+function renderPage(page, full) {
+  const options = renderOptions(page);
+  const key = JSON.stringify(options);
+  const slot = full ? 'fullRender' : 'preview';
+  if (page.fullRender?.key === key) return page.fullRender;
+  if (page[slot]?.key === key) return page[slot];
+  const entry = {key};
+  page[slot] = entry;
+  const source = page.source;
+  const original = full || Math.max(source.width,source.height) <= 1440;
+  const input = original ? source : (page.previewSource ??= copyImage(source,source.width,source.height,1440));
+  const unchanged = options.digital && !options.angle && !options.rotation && options.filter === 'color'
+    && !page.customCrop;
+  if (unchanged && !(full && page.originalFile)) entry.image = input;
+  const render = image => unchanged ? image : Processing.process(image,options);
+  entry.promise = (full && page.originalFile ? loadImage(page.originalFile) : Promise.resolve(input))
+    .then(render).then(image => entry.image = image);
+  return entry;
+}
+
+async function rendered(page) {
+  const result = await renderPage(page,true).promise;
+  releaseBuffers(page);
+  return result;
+}
+
 function releaseBuffers(page) {
-  if (page && page !== state.selected) page.straight = page.finished = page.preview = page.previewSource = null;
+  if (!page || page === state.selected) return;
+  page.originalView = page.fullRender = page.preview = page.previewSource = null;
+  if (!page.originalFile && !page.archiving && !page.digital && state.pages.includes(page)
+      && page.source.width*page.source.height > 2500000) {
+    page.archiving = true;
+    page.source.toBlob(file=>{
+      page.archiving = false;
+      if (file && page !== state.selected && state.pages.includes(page)) compactPhoto(page,file);
+    },'image/png');
+  }
 }
 
 function setBusy(busy) {
   state.busy = busy;
+  document.body.classList.toggle('busy',busy);
+  for (const id of ['page-head','pages','edit-controls','editor','viewbar','open-project','tool-grid','nav-tools','mobile-dock']) $(id).inert = busy;
+  if (!busy) {
+    const text = $('status').textContent;
+    status(/^Added \d+ pages?\.$|^Sample opened|^Camera photo added|^PDF ready/.test(text) ? '' : text);
+  }
   for (const id of ['upload','camera','demo','add','more-camera','phone-camera','more-phone']) $(id).disabled = busy;
   $('download').disabled = busy || state.pages.length === 0;
   $('rebuild').disabled = busy || state.pages.length === 0;
@@ -68,16 +117,25 @@ function setBusy(busy) {
 
 function showPage(page) {
   const previous = state.selected;
+  state.compare = false;
+  document.body.classList.remove('tools-only');
+  $('return-bar').hidden = true;
+  $('nav-scan').setAttribute('aria-pressed','true');
+  $('nav-tools').setAttribute('aria-pressed','false');
   if (page !== previous || page?.cropping) state.detail = false;
   state.selected = page;
   releaseBuffers(previous);
   document.body.classList.toggle('has-pages', Boolean(page));
-  $('viewbar').hidden = !page;
+  $('viewbar').hidden = !page || page.cropping;
+  $('compare').setAttribute('aria-pressed','false');
+  $('compare').hidden = !page || state.mode === 'edit';
+  $('apply-look').hidden = state.pages.length < 2;
+  $('editor').classList.remove('comparing');
   $('zoom').hidden = Boolean(page?.cropping);
   $('empty').hidden = Boolean(page);
   $('editor').hidden = $('edit-controls').hidden = !page;
   $('workspace-title').textContent = page ? `Page ${state.pages.indexOf(page) + 1}` : 'Workspace';
-  $('workspace-detail').textContent = !page ? 'Ready to capture' : page.cropping ? 'Review page edges' : 'Scan preview';
+  $('workspace-detail').textContent = !page ? 'Ready to capture' : page.cropping ? 'Review page edges' : page.detectedCrop?.receipt && page.autoCrop ? 'Receipt detected' : page.autoCrop ? 'Auto-cropped' : 'Preview';
   $('crop-controls').hidden = !page?.cropping;
   $('scan-controls').hidden = !page || page.cropping;
   $('handles').hidden = !page?.cropping;
@@ -90,30 +148,59 @@ function showPage(page) {
     paint();
   }
   updatePages();
+  if (page !== previous) window.scrollTo(0,0);
+  if (page) $('dock-pages').innerHTML = icon('layers-2')+'Pages ('+state.pages.length+')';
 }
 
 function paint() {
   const page = state.selected;
-  if (!page) return;
-  const image = page.cropping ? page.source : scanPreview(page);
+  if (!page || document.body.classList.contains('tools-only')) return;
+  const raw = page.cropping || state.compare;
+  // Place and display marks against the exact geometry used during export.
+  const exact = state.detail || state.mode === 'edit' || PaperEditor.hasAnnotations(page);
+  const inspecting = state.compare && state.detail && page.originalFile;
+  if (!inspecting) page.originalView = null;
+  const entry = inspecting ? originalView(page) : raw ? null : renderPage(page,exact);
+  const image = entry ? entry.image : page.source;
+  $('editor').classList.toggle('processing',!image);
+  $('canvas-wrap').inert = !image;
+  $('editor').classList.toggle('comparing',!!state.compare);
+  $('compare').setAttribute('aria-pressed',String(!!state.compare));
+  if (!image) {
+    $('resolution').textContent = 'Processing…';
+    if (!entry.waiting) {
+      entry.waiting = true;
+      entry.promise.then(()=>{
+        if (state.selected === page && [page.fullRender,page.preview,page.originalView].includes(entry)) paint();
+      }).catch(()=>{
+        if (state.selected !== page || ![page.preview,page.fullRender,page.originalView].includes(entry)) return;
+        $('editor').classList.remove('processing');
+        status('Could not process this scan. Try a smaller photo or use Color.');
+      });
+    }
+    return;
+  }
   const stage = $('editor');
   const dpi = Math.min(3, window.devicePixelRatio || 1);
-  const maxHeight = Math.max(265, Math.min(620, window.innerHeight * .63));
+  const maxHeight = Math.max(265, Math.min(610, window.innerHeight * (window.innerWidth < 780 ? .48 : .55)));
   const fit = Math.min(1, maxHeight / image.height, Math.max(1, stage.clientWidth - (page.cropping ? 48 : 32)) / image.width);
   // Detail mode shows a source pixel at least once per device pixel.
   const scale = state.detail ? Math.max(fit, 1 / dpi) : fit;
   const cssWidth = Math.max(1, Math.round(image.width * scale)), cssHeight = Math.max(1, Math.round(image.height * scale));
   const width = Math.max(1, Math.round(cssWidth * dpi)), height = Math.max(1, Math.round(cssHeight * dpi));
   stage.classList.toggle('detail', state.detail);
-  $('zoom').textContent = state.detail ? 'Fit page' : 'Inspect detail';
+  $('zoom').innerHTML = state.detail ? icon('zoom-out')+'Fit page' : icon('zoom-in')+'Zoom';
+  $('compare').innerHTML = icon('flip-horizontal-2') + (state.compare ? 'Show scan' : 'Original');
   $('zoom').setAttribute('aria-pressed', String(state.detail));
-  $('resolution').textContent = page.preview?.image === image ? 'Fast preview' : image.width.toLocaleString() + ' × ' + image.height.toLocaleString() + ' px';
+  $('resolution').textContent = state.compare ? 'Original photo' : !state.detail ? 'Scan preview' : image.width.toLocaleString() + ' × ' + image.height.toLocaleString() + ' px';
   if (view.width !== width || view.height !== height) { view.width = width; view.height = height; }
   view.style.width = cssWidth + 'px';
   view.style.height = cssHeight + 'px';
   $('canvas-wrap').style.width = cssWidth + 'px';
   context.imageSmoothingQuality = 'high';
   context.drawImage(image, 0, 0, width, height);
+  if (state.compare) return;
+  if (entry && page.thumbnail && !page.thumbnail.rendered.has(image)) drawThumb(page.thumbnail,image);
   if (!page.cropping) { PaperEditor.draw(context, page); return; }
   const overlay = $('crop-overlay');
   if (overlay.width !== width || overlay.height !== height) { overlay.width = width; overlay.height = height; }
@@ -141,7 +228,7 @@ function paintCrop(page, index) {
   context.beginPath();
   outline();
   context.lineWidth = Math.min(3,window.devicePixelRatio || 1)*2;
-  context.strokeStyle = '#d9ff87';
+  context.strokeStyle = '#82fff1';
   context.stroke();
   [...page.points, ...page.mids].forEach(([x,y], i) => {
     const handle = $('handles').children[i];
@@ -172,15 +259,24 @@ function paintCrop(page, index) {
   ctx.moveTo(center,center-18);
   ctx.lineTo(center,center+18);
   ctx.stroke();
-  ctx.strokeStyle = '#d9ff87';
+  ctx.strokeStyle = '#82fff1';
   ctx.lineWidth = 2;
   ctx.stroke();
 }
 
+function drawThumb(thumb,image) {
+  const factor = Math.min(68/image.width,82/image.height);
+  const ctx=thumb.getContext('2d');
+  ctx.clearRect(0,0,68,82);
+  ctx.drawImage(image,(68-image.width*factor)/2,(82-image.height*factor)/2,image.width*factor,image.height*factor);
+  thumb.rendered = new WeakSet([image]);
+}
 function updatePages() {
   const list = $('pages');
   list.replaceChildren();
+  $('import-note').hidden = !state.pages.some(page=>page.importedPdf);
   $('count').textContent = state.pages.length + (state.pages.length === 1 ? ' page' : ' pages');
+  $('rebuild').disabled = state.busy || !state.pages.length;
   $('share').disabled = state.busy || !state.pages.length;
   $('no-pages').hidden = state.pages.length > 0;
   $('add-controls').hidden = state.pages.length === 0;
@@ -191,7 +287,10 @@ function updatePages() {
     const button = (text, label, className, handler) => {
       const control = document.createElement('button');
       control.className = className;
-      control.textContent = text;
+      if (label) {
+        control.innerHTML = icon(text === '×' ? 'trash-2' : text === '↑' ? 'arrow-up' : 'arrow-down');
+        control.title = label;
+      } else control.textContent = text;
       if (label) control.setAttribute('aria-label', label);
       control.addEventListener('click', handler);
       row.append(control);
@@ -199,8 +298,16 @@ function updatePages() {
     };
     const select = button(`${index + 1}. ${page.name}`, null, 'page-select', () => {
       showPage(page);
-      list.children[index]?.firstElementChild.focus();
+      list.children[index]?.firstElementChild.focus({preventScroll:true});
     });
+    const thumb = Scan.canvas(68,82);
+    page.thumbnail = thumb;
+    drawThumb(thumb,page.preview?.image || page.source);
+    select.prepend(thumb);
+    if (page.cropping) {
+      row.classList.add('review');
+      select.lastChild.textContent = 'Check edges · '+ (index+1);
+    }
     if (page === state.selected) select.setAttribute('aria-current','true');
     for (const [delta, direction, symbol] of [[-1,'earlier','↑'],[1,'later','↓']]) {
       const target = index + delta;
@@ -213,6 +320,7 @@ function updatePages() {
     }
     button('×', `Remove page ${index + 1}`, 'page-action', () => {
       state.pages.splice(index, 1);
+      if (!state.pages.length) resetSettings();
       showPage(page === state.selected ? state.pages[Math.min(index,state.pages.length - 1)] ?? null : state.selected);
       (list.children[Math.min(index,state.pages.length - 1)]?.firstElementChild ?? $('upload')).focus();
     });
@@ -266,7 +374,10 @@ async function importPdf(file, name) {
       const viewport = sheet.getViewport({scale});
       const image = Scan.canvas(Math.ceil(viewport.width),Math.ceil(viewport.height));
       await sheet.render({canvasContext:Scan.pixels(image),viewport}).promise;
-      pages.push(pageFromImage(image,`${name} · ${i}`));
+      const page = pageFromImage(image,`${name} · ${i}`);
+      page.digital = page.importedPdf = true;
+      page.filter = 'color';
+      pages.push(page);
       sheet.cleanup();
     }
     return pages;
@@ -275,27 +386,39 @@ async function importPdf(file, name) {
   }
 }
 
-async function importFiles(files) {
+async function importFiles(files, action = '') {
   if (!files.length || state.busy) return;
   setBusy(true);
   status('Opening documents…');
   const added = [], rejected = [];
+  const starting = !state.pages.length;
+  let firstName;
   try {
     for (const file of files) {
       try {
         const name=file.name.replace(/\.[^.]+$/, '') || file.name;
         if (file.type==='application/pdf' || /\.pdf$/i.test(file.name)) added.push(...await importPdf(file,name));
-        else added.push(newPage(await loadImage(file),name));
+        else {
+          status('Finding page edges…');
+          added.push(await newPage(await loadImage(file),name,file));
+        }
+        firstName ??= name;
       }
-      catch { rejected.push(file.name); }
+      catch (error) { rejected.push(file.name + (error.message?.startsWith('Import up to') ? ' ('+error.message+')' : '')); }
     }
-    append(added);
+    if (added.length) {
+      if (starting) $('filename').value = firstName.slice(0,100) || 'Paperlift scan';
+      state.mode = action === 'edit' ? 'edit' : 'scan';
+      if (action === 'ocr') $('searchable').checked = true;
+      append(added);
+      if (action === 'crop' && !added[0].cropping) $('recrop').click();
+    }
     const summary = added.length ? (added[0].cropping ? 'Review the page edges, then apply the crop.' : `Added ${added.length} ${added.length === 1 ? 'page' : 'pages'}.`) : '';
     status([summary, rejected.length ? `Could not open ${rejected.join(', ')}.` : ''].filter(Boolean).join(' '));
   } finally { setBusy(false); }
 }
 
-const cropSnapshot = page => ({points:page.points,mids:page.mids,autoCrop:page.autoCrop,pinned:page.pinned});
+const cropSnapshot = page => ({customCrop:page.customCrop,points:page.points,mids:page.mids,autoCrop:page.autoCrop,pinned:page.pinned});
 function syncCropTools(page) {
   $('undo-crop').disabled = !page.cropHistory?.length;
   $('cancel-crop').hidden = !page.cropBefore;
@@ -319,7 +442,7 @@ function setPoints(page, points, mids = Scan.edgeMidpoints(points), autoCrop = f
   page.autoCrop = autoCrop;
   page.mids = mids;
   page.pinned = pinned;
-  page.straight = page.finished = null;
+  page.customCrop = true;
 }
 
 [...labels.map(label => label + ' corner'), 'Top edge', 'Right edge', 'Bottom edge', 'Left edge'].forEach((label, index) => {
@@ -403,11 +526,16 @@ function setPoints(page, points, mids = Scan.edgeMidpoints(points), autoCrop = f
   });
 });
 
-for (const id of ['upload','add']) $(id).addEventListener('click', () => $('files').click());
+function pickFiles(action = '') {
+  $('files').dataset.action = action;
+  $('files').accept = action === 'photos' ? 'image/*' : 'image/*,application/pdf,.pdf';
+  $('files').click();
+}
+for (const id of ['upload','add']) $(id).addEventListener('click', () => pickFiles());
 for (const id of ['files','capture']) $(id).addEventListener('change', event => {
   const files = Array.from(event.target.files);
   event.target.value = '';
-  importFiles(files);
+  importFiles(files,event.target.dataset.action);
 });
 for (const type of ['dragenter','dragover']) $('drop').addEventListener(type,event => {
   if (!event.dataTransfer.types.includes('Files')) return;
@@ -423,25 +551,24 @@ $('drop').addEventListener('drop',event => {
   importFiles(Array.from(event.dataTransfer.files));
 });
 
-const sample = studioSample();
-function thumbnail(id, image) {
-  const thumb = $(id);
-  thumb.width = 440;
-  thumb.height = Math.round(440*image.height/image.width);
-  const ctx = thumb.getContext('2d');
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(image, 0, 0, thumb.width, thumb.height);
-  return thumb;
-}
-const smallPhoto = thumbnail('sample', sample);
-const sampleCorners = Scan.detect(smallPhoto) ?? Scan.box();
-thumbnail('sample-clean', Scan.finish(Scan.straighten(smallPhoto, sampleCorners, Scan.trace(smallPhoto, sampleCorners)), 'clean', 0));
-$('demo').addEventListener('click', () => { append([newPage(sample,'Delivery note')]); status('Sample delivery note opened.'); });
+$('demo').addEventListener('click', async () => {
+  setBusy(true);
+  status('Preparing sample…');
+  try {
+    append([await newPage(studioSample(),'Delivery note')]);
+    status('Sample opened. Choose Original to compare.');
+  } finally { setBusy(false); }
+});
+$('compare').addEventListener('click',()=>{
+  state.compare = !state.compare;
+  paint();
+});
 $('zoom').addEventListener('click', () => { state.detail = !state.detail; paint(); });
 
-$('detect').addEventListener('click', () => {
+$('detect').addEventListener('click', async () => {
   const page = state.selected;
-  if (page.detectedCrop === undefined) page.detectedCrop = detectCrop(page.source);
+  if (page.detectedCrop === undefined) page.detectedCrop = await detectCrop(page.source);
+  if (page !== state.selected || !page.cropping) return;
   if (!page.detectedCrop) {
     status('Auto crop could not find the page. Drag the corners to set the crop.');
     return;
@@ -467,6 +594,7 @@ $('undo-crop').addEventListener('click',()=>{
   const page = state.selected, prior = page.cropHistory?.pop();
   if (!prior) return;
   setPoints(page,prior.points,prior.mids,prior.autoCrop,prior.pinned);
+  page.customCrop = prior.customCrop;
   syncCropTools(page);
   paintCrop(page);
 });
@@ -474,6 +602,7 @@ $('cancel-crop').addEventListener('click',()=>{
   const page = state.selected, prior = page.cropBefore;
   if (!prior) return;
   setPoints(page,prior.points,prior.mids,prior.autoCrop,prior.pinned);
+  page.customCrop = prior.customCrop;
   page.cropBefore = null;
   page.cropHistory = [];
   page.cropping = false;
@@ -497,10 +626,11 @@ $('recrop').addEventListener('click', () => {
   $('editor').scrollIntoView({block:'nearest'});
   $('handles').firstElementChild.focus({preventScroll:true});
 });
-$('auto-clean').addEventListener('click', () => {
+$('auto-clean').addEventListener('click', async () => {
   const page = state.selected;
   if (!page || PaperEditor.hasAnnotations(page)) return;
-  if (page.detectedCrop === undefined) page.detectedCrop = detectCrop(page.source);
+  if (page.detectedCrop === undefined) page.detectedCrop = await detectCrop(page.source);
+  if (page !== state.selected || page.cropping || PaperEditor.hasAnnotations(page)) return;
   const crop = page.detectedCrop;
   if (!crop || crop.review) {
     $('recrop').click();
@@ -510,19 +640,19 @@ $('auto-clean').addEventListener('click', () => {
   }
   setPoints(page,crop.points,crop.mids,true);
   page.fineAngle = 0;
-  page.filter = 'clean';
+  page.filter = crop.receipt ? 'receipt' : 'clean';
   showPage(page);
   status('Page cropped, straightened, and cleaned.');
 });
 for (const button of document.querySelectorAll('[data-filter]')) button.addEventListener('click', () => {
   state.selected.filter = button.dataset.filter;
-  state.selected.finished = null;
+  state.compare = false;
   showPage(state.selected);
 });
 $('rotate').addEventListener('click', () => {
   PaperEditor.rotate(state.selected);
   state.selected.rotation = (state.selected.rotation + 90) % 360;
-  state.selected.finished = null;
+  state.compare = false;
   paint();
 });
 function syncMode() {
@@ -532,7 +662,18 @@ function syncMode() {
   $('scan-settings').hidden = editing;
   $('auto-clean').disabled = !state.selected || PaperEditor.hasAnnotations(state.selected);
   $('ink-strength').value = state.selected?.inkStrength ?? 'normal';
-  $('ink-strength').disabled = !['clean','bw'].includes(state.selected?.filter);
+  const filter = state.selected?.filter;
+  $('ink-strength').disabled = !filter || filter === 'color';
+  $('compare').hidden = editing;
+  $('filter-hint').textContent = ({
+    clean: 'Balances shadows and keeps pen colors. Try Receipt for faded print.',
+    receipt: 'Boosts faint thermal print. Use Fit scan for long receipts.',
+    color: 'Keeps the original colors and shading.',
+    gray: 'Balances the paper tone and removes color.',
+    bw: 'For high-contrast text. Try Soft ink for thin strokes.'
+  })[filter] || '';
+  if (state.selected && PaperEditor.hasAnnotations(state.selected)) $('filter-hint').textContent += ' Remove marks to adjust the crop or angle.';
+  $('recrop').disabled = !state.selected || PaperEditor.hasAnnotations(state.selected);
   $('rebuild-controls').hidden = !editing;
   const fine = $('fine-rotate');
   fine.value = state.selected?.fineAngle ?? 0;
@@ -542,6 +683,7 @@ function syncMode() {
 }
 for (const mode of ['scan', 'edit']) {
   $('mode-' + mode).addEventListener('click', () => {
+    state.compare = false;
     state.mode = mode;
     syncMode();
     paint();
@@ -552,21 +694,25 @@ $('fine-rotate').addEventListener('change',event=>{
   if (!page || PaperEditor.hasAnnotations(page)) return;
   page.fineAngle=Scan.clamp(event.target.valueAsNumber || 0,-8,8);
   event.target.value=page.fineAngle;
-  page.straight=page.finished=null;
+  state.compare = false;
   paint();
 });
 $('ink-strength').addEventListener('change',event=>{
   state.selected.inkStrength = event.target.value;
-  state.selected.finished = null;
+  state.compare = false;
   paint();
 });
 window.addEventListener('resize',paint);
 
 const dialog = $('camera-dialog'), video = $('video');
-let stopFocusGuide;
+let stopFocusGuide, stopEdges;
 let cameraCapture;
 let cameraFallback = 'capture';
 function releaseCamera() {
+  $('auto-option').hidden = true;
+  $('auto-snap').checked = false;
+  stopEdges?.();
+  stopEdges = null;
   stopFocusGuide?.();
   stopFocusGuide = null;
   state.cameraAttempt++;
@@ -578,6 +724,7 @@ async function camera(onCapture, fallback = 'capture') {
   cameraCapture = onCapture;
   cameraFallback = fallback;
   if (!navigator.mediaDevices?.getUserMedia) { $(fallback).click(); return; }
+  $('auto-option').hidden = true;
   const attempt = ++state.cameraAttempt;
   dialog.showModal();
   $('camera-status').textContent = 'Waiting for camera access…';
@@ -604,6 +751,7 @@ async function camera(onCapture, fallback = 'capture') {
         $('take').disabled = false;
         $('camera-status').textContent = 'Fit the full page in the frame.';
         stopFocusGuide = FocusGuide.start(video, $('focus-guide'));
+        stopEdges = liveEdges(video);
         return;
       } catch (error) {
         stream?.getTracks().forEach(track => track.stop());
@@ -626,7 +774,15 @@ function closeCamera() {
 dialog.addEventListener('cancel',releaseCamera);
 $('close-camera').addEventListener('click',closeCamera);
 $('native-camera').addEventListener('click',() => { closeCamera(); $(cameraFallback).click(); });
-$('take').addEventListener('click', async () => {
+// Suppress the synthetic click after a tap. The camera dialog closes before
+// touchend, so a second click would land on a control under the shutter.
+$('take').addEventListener('touchstart',event=>{
+  if (event.touches.length !== 1 || !event.cancelable) return;
+  event.preventDefault();
+  captureFrame();
+},{passive:false});
+$('take').addEventListener('click',captureFrame);
+async function captureFrame() {
   if ($('take').disabled || state.busy) return;
   let source;
   try {
@@ -646,14 +802,14 @@ $('take').addEventListener('click', async () => {
   status('Photo taken. Straightening page…');
   try {
     await nextFrame();
-    append([newPage(source,'Camera photo')]);
+    append([await newPage(source,'Camera photo')]);
     status('Camera photo added.');
   } catch {
     status('Could not process the photo. Try taking it again.');
   } finally {
     setBusy(false);
   }
-});
+}
 
 const paperSizes = {a4:[210,297],a5:[148,210],a3:[297,420],letter:[215.9,279.4],legal:[215.9,355.6]};
 
@@ -699,6 +855,38 @@ $('share-pdf').addEventListener('click',async ()=>{
   }
 });
 
+// Printed table borders confuse the text layout engine. Mask only long,
+// thin rules on a disposable OCR input. The visible PDF page stays intact.
+function recognitionInput(surface) {
+  const copy = copyImage(surface,surface.width,surface.height,2800);
+  const {width,height} = copy, ctx = Scan.pixels(copy);
+  const {data} = ctx.getImageData(0,0,width,height);
+  const rows = new Uint32Array(height), columns = new Uint32Array(width);
+  for (let y=0,i=0;y<height;y++) {
+    for (let x=0;x<width;x++,i+=4) {
+      if (data[i+1]<160) { rows[y]++; columns[x]++; }
+    }
+  }
+  const thin = Math.max(3,Math.round(Math.min(width,height)*.008));
+  function rules(counts,threshold) {
+    const lines=[];
+    for (let i=0;i<counts.length;i++) {
+      if (counts[i]<threshold) continue;
+      const first=i;
+      while (counts[i]>=threshold) i++;
+      if (i-first<=thin) lines.push([first-1,i-first+2]);
+    }
+    return lines;
+  }
+  const horizontal = rules(rows,width*.55);
+  if (horizontal.length>=3) {
+    ctx.fillStyle='white';
+    for (const [pos,size] of horizontal) ctx.fillRect(0,pos,width,size);
+    for (const [pos,size] of rules(columns,height*.28)) ctx.fillRect(pos,0,size,height);
+  }
+  return copy;
+}
+
 async function makeOcrWorker() {
   if (!window.Tesseract) {
     await new Promise((resolve,reject) => {
@@ -710,7 +898,7 @@ async function makeOcrWorker() {
     });
   }
   const assets = new URL('ocr/',location.href);
-  return Tesseract.createWorker('eng',1,{
+  return Tesseract.createWorker($('ocr-language').value.split('+'),1,{
     workerPath: new URL('worker.min.js',assets).href,
     corePath: new URL('tesseract-core-lstm.wasm.js',assets).href,
     langPath: assets.href.replace(/\/$/,''),
@@ -724,25 +912,30 @@ async function exportPdf(rebuild = false) {
   const name = $('filename').value.trim().replace(/\.pdf$/i,'').replace(/[<>:"/\\|?*\u0000-\u001f]/g,'-') || 'paperlift-scan';
   setBusy(true);
   status(rebuild ? 'Loading on-device text recognition…' : 'Building PDF…');
-  const paper=paperSizes[$('paper-size').value].map(mm=>mm*72/25.4);
-  if ($('paper-orientation').value==='landscape') paper.reverse();
+  const paper=paperSizes[$('paper-size').value]?.map(mm=>mm*72/25.4);
+  if (paper && $('paper-orientation').value==='landscape') paper.reverse();
   let worker;
   let wordCount=0;
   try {
     await nextFrame();
     if (rebuild) worker=await makeOcrWorker();
     const blob = await PaperEditor.pdf(pages, page => {
-      const image = rendered(page);
-      releaseBuffers(page);
-      return image;
+      status(`Preparing page ${pages.indexOf(page)+1} of ${pages.length}…`);
+      return rendered(page);
     }, {
       paper,
       recognize: worker && (async (surface,index) => {
         status(`Recognizing text on page ${index+1} of ${pages.length}…`);
-        const {data} = await worker.recognize(surface,{}, {blocks:true});
+        const input = recognitionInput(surface);
+        const {data} = await worker.recognize(input,{}, {blocks:true});
         const words = (data.blocks ?? []).flatMap(block=>block.paragraphs)
           .flatMap(paragraph=>paragraph.lines).flatMap(line=>line.words)
           .filter(word=>word.text.trim() && word.bbox.x1>word.bbox.x0 && word.bbox.y1>word.bbox.y0);
+        const sx = surface.width/input.width, sy = surface.height/input.height;
+        for (const {bbox} of words) {
+          bbox.x0 *= sx; bbox.x1 *= sx; bbox.y0 *= sy; bbox.y1 *= sy;
+        }
+        input.width = input.height = 1;
         wordCount+=words.length;
         return words;
       })
@@ -757,23 +950,19 @@ async function exportPdf(rebuild = false) {
     setBusy(false);
   }
 }
-$('download').addEventListener('click',()=>exportPdf());
+$('download').addEventListener('click',()=>exportPdf($('searchable').checked));
 $('rebuild').addEventListener('click',()=>exportPdf(true));
 
 PaperEditor.init({canvas:view, toolbar:$('annotation-tools'), getPage:() => state.mode === 'edit' ? state.selected : null, redraw:paint, status});
 PaperShare.mount({
   getProject: () => ({
     name: $('filename').value,
-    pages: state.pages.map(page => {
-      const image = rendered(page);
-      releaseBuffers(page);
-      return {name:page.name, image, annotations:page.annotations};
-    })
+    pages: state.pages.map(page => ({name:page.name, render:()=>rendered(page), annotations:page.annotations}))
   }),
   onOpen: ({name, pages}) => {
     const imported = pages.map(({image, name, annotations}) => {
       const page = pageFromImage(image, name);
-      page.straight = image;
+      page.digital = true;
       page.filter = 'color';
       page.annotations = annotations;
       return page;
@@ -788,9 +977,11 @@ PaperShare.mount({
 PhoneCapture.mount({
   loadImage,
   openCamera: receivePhoto => camera(receivePhoto,'phone-native'),
-  receive: pages => {
+  receive: async pages => {
     state.mode = 'scan';
-    append(pages.map(({image,name}) => newPage(image,name)));
+    const batch = [];
+    for (const {image,name} of pages) batch.push(await newPage(image,name));
+    append(batch);
     status(pages.length+' '+(pages.length===1?'phone photo added.':'phone photos added.'));
   }
 });

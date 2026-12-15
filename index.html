@@ -2,17 +2,26 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Straighten document photos, fill and sign pages, and share an editable scan.">
-  <meta name="theme-color" content="#173c32">
-  <title>Paperlift — Scan studio</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Scan paper documents, straighten receipts, edit and sign pages, merge or split PDFs on your device.">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Paperlift">
+  <title>Paperlift — Document scanner &amp; PDF tools</title>
+  <link rel="preload" href="assets/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="icon" href="favicon.png" type="image/png">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="app-192.png">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="editor.css">
   <link rel="stylesheet" href="share.css">
+  <link rel="stylesheet" href="workspace.css">
+  <link rel="stylesheet" href="tools.css">
+  <script defer src="assets/icons.js"></script>
+  <script defer src="clarity.js"></script>
   <script defer src="scan.js"></script>
+  <script defer src="processing.js"></script>
+  <script defer src="tools.js"></script>
   <script defer src="sample.js"></script>
   <script defer src="focus.js"></script>
   <script defer src="editor.js"></script>
@@ -21,28 +30,43 @@
   <script defer src="phone.js"></script>
   <script defer src="install.js"></script>
   <script defer src="app.js"></script>
+  <script defer src="studio.js"></script>
 </head>
 <body>
   <header class="top"><div class="top-inner">
-    <a class="brand" href="./" aria-label="Paperlift home"><i class="brand-mark" aria-hidden="true"></i>Paperlift</a>
-    <div class="buttons">
-      <button class="open-project" id="open-project">Open project</button>
-      <button class="open-project" id="install-app" hidden>Install</button>
+    <a class="brand" href="./" aria-label="Paperlift home"><img src="assets/mark.svg" width="36" height="36" alt="">Paperlift</a>
+    <nav aria-label="Workspace">
+      <button id="nav-scan" data-icon="scan-line" aria-pressed="true">Scanner</button>
+      <button id="nav-tools" data-icon="layout-grid" aria-pressed="false">PDF tools</button>
+    </nav>
+    <div class="top-actions">
+      <button id="help" data-icon="circle-question-mark" aria-label="Scan tips and help" title="Scan tips and help"></button>
+      <button id="open-project" data-icon="folder-open" title="Open a saved .paperlift project" aria-label="Open project"><span>Open project</span></button>
+      <button id="install-app" data-icon="download" hidden>Install app</button>
     </div>
   </div></header>
   <main id="studio">
-    <div class="title-row"><div><h1>Scan studio<span aria-hidden="true">.</span></h1><p class="intro">Capture a page, mark it up, and send it for signing.</p></div></div>
+    <div id="return-bar" hidden>
+      <button id="resume" data-icon="arrow-left">Back to document</button><span id="resume-name"></span>
+    </div>
     <div class="layout">
       <section class="work panel" aria-label="Scan workspace">
-        <div class="panel-head"><h2 id="workspace-title">Scan workspace</h2><span id="workspace-detail">Ready to capture</span></div>
+        <div class="panel-head" id="page-head">
+          <div class="page-title"><h2 id="workspace-title">Page 1</h2><span id="workspace-detail"></span></div>
+          <button id="close-document" class="subtle" data-icon="x">Close scan</button>
+        </div>
         <div id="drop" class="drop">
           <div id="empty" class="empty">
-            <div class="comparison" aria-label="Sample document before and after straightening">
-              <figure class="before"><div class="sample-frame"><canvas id="sample"></canvas></div><figcaption>Camera original</figcaption></figure>
-              <figure class="after"><div class="sample-frame"><canvas id="sample-clean"></canvas></div><figcaption>Corrected scan</figcaption></figure>
-            </div>
-            <div class="intake"><h3>Add a document</h3><p>Drop photos here, or capture a page with your camera.</p>
-              <div class="buttons"><button class="primary" id="upload">Choose photos or PDF</button><button id="phone-camera">Scan with phone</button><button id="camera">Use camera</button><button class="text-button" id="demo">Try a sample</button></div>
+            <div class="art"><img src="assets/invoice.svg" width="500" height="340" alt=""></div>
+            <div class="intake">
+              <h1>Scan a document</h1>
+              <p>Auto-crop, straighten and clean up your scans.</p>
+              <div class="buttons intake-actions">
+                <button class="primary" id="upload" data-icon="upload">Upload files</button>
+                <button id="camera" data-icon="camera">Use camera</button>
+                <button id="phone-camera" data-icon="smartphone" hidden>Scan with phone</button>
+              </div>
+              <div class="under-actions"><span>Or drop images or PDFs here</span><button class="text-button" id="demo">Try a sample</button></div>
             </div>
           </div>
           <div id="editor" class="editor" hidden>
@@ -50,17 +74,48 @@
             <canvas id="crop-lens" width="220" height="220" aria-hidden="true" hidden></canvas>
           </div>
         </div>
-        <div id="viewbar" hidden><span id="resolution"></span><button id="zoom" aria-pressed="false">Inspect detail</button></div>
+        <div id="viewbar" hidden>
+          <span id="resolution"></span>
+          <div class="buttons">
+            <button class="subtle" id="compare" data-icon="flip-horizontal-2" aria-pressed="false">Original</button>
+            <button class="subtle" id="zoom" aria-pressed="false">Inspect detail</button>
+          </div>
+        </div>
         <div id="edit-controls" class="edit-controls" hidden>
-          <div id="crop-controls"><p class="helper" id="crop-hint">Drag the four corners onto the paper. A close-up appears while you drag.</p><div class="buttons"><button class="primary" id="apply">Apply crop</button><button id="detect">Auto crop</button><button id="undo-crop" disabled>Undo</button><button id="cancel-crop" hidden>Cancel</button></div><div class="buttons crop-options"><button id="curve-crop" aria-pressed="false">Curved edges</button><button id="full">Use full photo</button></div></div>
+          <div id="crop-controls">
+            <p class="helper" id="crop-hint"></p>
+            <div class="buttons crop-actions">
+              <button class="primary" id="apply" data-icon="check">Apply crop</button>
+              <button id="detect" data-icon="scan">Auto crop</button>
+              <button id="full">Full photo</button>
+              <button id="curve-crop" aria-pressed="false">Curved edges</button>
+              <button id="undo-crop" data-icon="undo-2" disabled>Undo</button>
+              <button id="cancel-crop" class="subtle" hidden>Cancel</button>
+            </div>
+          </div>
           <div id="scan-controls" hidden>
-            <div class="mode-tabs" role="group" aria-label="Workspace mode"><button id="mode-scan" aria-pressed="true">Scan settings</button><button id="mode-edit" aria-pressed="false">Edit &amp; sign</button></div>
-            <div class="control-row" id="scan-settings"><div class="buttons filters" role="group" aria-label="Scan appearance"><button data-filter="color">Original color</button><button data-filter="clean">Clean</button><button data-filter="gray">Gray</button><button data-filter="bw">B&amp;W</button></div>
-              <div class="buttons"><button id="auto-clean">Auto clean &amp; straighten</button><button id="recrop">Adjust edges</button><button id="rotate">Rotate 90°</button></div>
-              <label class="fine-rotation">Fine rotate <input id="fine-rotate" type="number" min="-8" max="8" step="0.1" value="0">°</label>
-              <label class="ink-setting">Ink <select id="ink-strength"><option value="soft">Soft</option><option value="normal">Normal</option><option value="strong">Stronger</option></select></label></div>
+            <div class="mode-tabs" role="group" aria-label="Workspace mode">
+              <button id="mode-scan" data-icon="wand-sparkles" aria-pressed="true">Enhance</button>
+              <button id="mode-edit" data-icon="signature" aria-pressed="false">Edit &amp; sign</button>
+            </div>
+            <div id="scan-settings">
+              <div class="buttons filters" role="group" aria-label="Scan appearance">
+                <button data-filter="clean">Clean</button><button data-filter="receipt">Receipt</button><button data-filter="color">Color</button><button data-filter="gray">Gray</button><button data-filter="bw">B&amp;W</button>
+              </div>
+              <div class="buttons adjust-row">
+                <button id="auto-clean" data-icon="sparkles">Auto fix</button>
+                <button id="recrop" data-icon="crop">Adjust edges</button>
+                <button id="rotate" data-icon="rotate-cw">Rotate</button>
+              </div>
+              <div class="tuning">
+                <label class="ink-setting">Ink <select id="ink-strength"><option value="soft">Soft</option><option value="normal">Normal</option><option value="strong">Stronger</option></select></label>
+                <label class="fine-rotation">Fine rotate <input id="fine-rotate" type="number" min="-8" max="8" step="0.1" value="0">°</label>
+                <button id="apply-look" class="subtle" hidden>Apply filter to all</button>
+              </div>
+              <p id="filter-hint" class="helper"></p>
+            </div>
             <div id="annotation-tools" aria-label="PDF editing tools"></div>
-            <div id="rebuild-controls" hidden><button id="rebuild">Rebuild searchable PDF</button></div>
+            <div id="rebuild-controls" hidden><button id="rebuild" data-icon="scan-text">Make searchable PDF</button></div>
           </div>
         </div>
       </section>
@@ -69,24 +124,79 @@
         <div class="page-body">
           <p id="no-pages">Your pages will appear here.</p>
           <ol id="pages"></ol>
-          <div class="buttons" id="add-controls" hidden><button id="add">Add photos or PDF</button><button id="more-phone">Scan with phone</button><button id="more-camera">Camera</button></div>
+          <div class="buttons" id="add-controls" hidden><button id="add" data-icon="plus">Add files</button><button id="more-phone" data-icon="smartphone">Scan with phone</button><button id="more-camera" data-icon="camera">Camera</button></div>
         </div>
         <div class="export"><label for="filename">Document name</label><div class="filename"><input id="filename" value="Paperlift scan" maxlength="100"><span>.pdf</span></div>
           <div class="paper-settings">
-            <label>Paper size <select id="paper-size"><option value="a4">A4</option><option value="a5">A5</option><option value="a3">A3</option><option value="letter">Letter</option><option value="legal">Legal</option></select></label>
+            <label>Paper size <select id="paper-size"><option value="a4">A4</option><option value="a5">A5</option><option value="a3">A3</option><option value="letter">Letter</option><option value="legal">Legal</option><option value="fit">Fit scan</option></select></label>
             <label>Orientation <select id="paper-orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
           </div>
-          <button id="download" class="primary" disabled>Export PDF</button><button id="share" disabled>Share editable copy</button></div>
+          <p class="helper" id="import-note" hidden>Scanner exports turn imported PDF pages into images. Original fields and links won?t stay interactive.</p>
+          <label class="checkbox"><input id="searchable" type="checkbox"> Recognize text (OCR)</label>
+          <label class="ocr-option">Printed language
+            <select id="ocr-language"><option value="eng">English</option><option value="msa">Bahasa Melayu</option><option value="msa+eng">Malay + English</option></select>
+          </label>
+          <button data-icon="file-down" id="download" class="primary" disabled>Export PDF</button><button id="share" data-icon="link" disabled>Share editable copy</button></div>
       </aside>
     </div>
+    <div id="mobile-dock">
+      <button id="dock-camera" data-icon="camera">Scan</button>
+      <button id="dock-pages" data-icon="layers-2">Pages</button>
+      <button id="dock-pdf" class="primary" data-icon="file-down">Export</button>
+    </div>
+    <section id="toolbox" aria-labelledby="tools-title">
+      <div class="tools-head">
+        <h2 id="tools-title">PDF tools</h2>
+        <label class="search" data-icon="search"><input id="tool-search" type="search" placeholder="Search tools" aria-label="Search PDF tools" autocomplete="off"></label>
+      </div>
+      <div id="tool-grid"></div>
+      <p id="no-tools" hidden>No matching tools. <button class="text-button" id="clear-search">Show all tools</button></p>
+    </section>
+    <footer><span data-icon="shield-check">Scans and PDF tools run on this device.</span><button class="text-button" id="guide-link">Scanning tips</button></footer>
     <p id="status" class="status" role="status" aria-live="polite"></p>
     <input id="files" type="file" accept="image/*,application/pdf,.pdf" multiple hidden>
     <input id="capture" type="file" accept="image/*" capture="environment" hidden>
+    <dialog id="guide" aria-labelledby="guide-title">
+      <div class="panel-head"><h2 id="guide-title">Get a clearer scan</h2><form method="dialog"><button aria-label="Close" data-icon="x"></button></form></div>
+      <div class="guide-language"><button class="text-button" id="guide-language" lang="ms">Bahasa Melayu</button></div>
+      <div class="dialog-body guide-content" id="english-tips">
+        <h3 data-icon="camera">Fit the whole page</h3>
+        <p>Leave a strip of contrasting background around all four sides. Hold your phone parallel to the paper and keep fingers off the text.</p>
+        <h3 data-icon="receipt-text">Bent or faded receipts</h3>
+        <p>Unfold the paper and use even light. Try Receipt and stronger ink. Choose Fit scan to save a long receipt without wide margins.</p>
+        <h3 data-icon="notebook-pen">Handwriting, folds and tables</h3>
+        <p>Use Clean for colored ink. Compare with Original and check both ends of each line. In Adjust edges, move the corners and the middle squares, or choose Full photo if an edge is missing.</p>
+        <a href="assets/pen-test.pdf" download="Paperlift pen test.pdf" data-icon="printer">Print an A4 handwriting test sheet</a>
+        <h3 data-icon="folder-open">Save your work</h3>
+        <p>Scans stay in this tab until you close it. Choose Share editable copy, then Save editable file to keep a project. Phone pairing and short links use an encrypted transfer.</p>
+      </div>
+      <div class="dialog-body guide-content" id="malay-tips" lang="ms" hidden>
+        <h3 data-icon="camera">Pastikan seluruh halaman kelihatan</h3>
+        <p>Letakkan kertas di atas permukaan yang berbeza warna. Pastikan keempat-empat bucu kelihatan. Pegang telefon selari dengan kertas dan elakkan jari menutup tulisan.</p>
+        <h3 data-icon="receipt-text">Resit berkedut atau pudar</h3>
+        <p>Buka lipatan dan gunakan pencahayaan sekata. Pilih <b>Receipt</b> dan tetapkan <b>Ink</b> kepada <b>Stronger</b>. Untuk resit panjang, pilih <b>Fit scan</b> supaya ruang putih di sisi lebih kecil.</p>
+        <h3 data-icon="notebook-pen">Tulisan tangan, lipatan dan jadual</h3>
+        <p>Pilih <b>Clean</b> untuk mengekalkan warna dakwat. Tekan <b>Original</b> untuk menyemak semua baris. Dalam <b>Adjust edges</b>, seret bucu dan kotak di tengah sisi. Jika tulisan terpotong, pilih <b>Full photo</b> dan laraskan semula.</p>
+        <a href="assets/pen-test.pdf" download="Paperlift A4.pdf" data-icon="printer">Cetak helaian ujian tulisan tangan A4</a>
+        <h3 data-icon="folder-open">Simpan hasil imbasan</h3>
+        <p>Sebelum menutup tab, pilih <b>Export PDF</b>. Untuk teks bercetak yang boleh dicari, tandakan <b>Recognize text</b> dan pilih bahasa. Untuk sambung mengedit kemudian, pilih <b>Share editable copy</b> dan <b>Save editable file</b>.</p>
+      </div>
+    </dialog>
+    <dialog id="install-guide" aria-labelledby="install-title">
+      <div class="panel-head"><h2 id="install-title">Install Paperlift</h2><form method="dialog"><button aria-label="Close" data-icon="x"></button></form></div>
+      <div class="dialog-body" id="install-instructions"></div>
+    </dialog>
+    <dialog id="discard" aria-labelledby="discard-title">
+      <div class="panel-head"><h2 id="discard-title">Close this scan?</h2></div>
+      <form method="dialog" class="dialog-body"><p>This clears the pages and edits from this tab. Export your PDF or save an editable copy first.</p>
+        <div class="buttons"><button value="keep" autofocus>Keep working</button><button value="close" class="danger">Clear document</button></div>
+      </form>
+    </dialog>
     <dialog id="pdf-result" aria-labelledby="pdf-result-title">
       <div class="panel-head"><h2 id="pdf-result-title">PDF ready</h2><form method="dialog"><button>Close</button></form></div>
       <div class="pdf-result-body">
         <p id="pdf-result-name"></p>
-        <div class="buttons"><button class="primary" id="save-pdf" autofocus>Download PDF</button><button id="share-pdf" hidden>Share PDF</button></div>
+        <div class="buttons"><button class="primary" id="save-pdf" data-icon="download" autofocus>Download PDF</button><button id="share-pdf" data-icon="share-2" hidden>Share PDF</button></div>
         <p id="pdf-result-note" role="status"></p>
       </div>
     </dialog>
@@ -99,12 +209,15 @@
         <p id="phone-wait" role="status"></p>
       </div>
     </dialog>
-    <dialog id="camera-dialog">
+    <dialog id="camera-dialog" aria-label="Capture a page">
       <div class="panel-head"><h2>Capture a page</h2><button id="close-camera">Close</button></div>
-      <video id="video" autoplay playsinline muted></video>
+      <div class="camera-frame">
+        <video id="video" autoplay playsinline muted></video>
+        <svg id="live-crop" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" hidden><polygon vector-effect="non-scaling-stroke"/></svg>
+      </div>
       <p id="focus-guide" aria-live="polite"></p>
-      <p id="camera-status" role="status"></p>
-      <div class="buttons camera-buttons"><button id="native-camera">Open device camera</button><button id="take" class="primary" disabled>Take photo</button></div>
+      <div class="camera-feedback"><p id="camera-status" role="status"></p><label class="checkbox" id="auto-option"><input id="auto-snap" type="checkbox"> Auto snap</label></div>
+      <div class="buttons camera-buttons"><button id="native-camera">Open device camera</button><button id="take" class="primary" data-icon="camera" disabled>Take photo</button></div>
     </dialog>
   </main>
   <main id="phone-sender" hidden>

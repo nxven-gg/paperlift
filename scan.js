@@ -1,7 +1,9 @@
 const Scan = (() => {
   const box = (inset = 0) => [[inset, inset], [1 - inset, inset], [1 - inset, 1 - inset], [inset, 1 - inset]];
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-  const canvas = (width, height) => Object.assign(document.createElement('canvas'), {width, height});
+  const canvas = (width, height) => typeof document === 'undefined'
+    ? (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(width, height) : new PixelSurface(width, height))
+    : Object.assign(document.createElement('canvas'), {width, height});
   const pixels = (surface) => surface.getContext('2d', {willReadFrequently: true});
   const luma = (r, g, b) => .299 * r + .587 * g + .114 * b;
 
@@ -16,7 +18,7 @@ const Scan = (() => {
   }
 
   // Geometry runs on a reduced copy. Resampling and enhancement use the capture itself.
-  const previews = new WeakMap();
+  const previews = new WeakMap(), transferred = new WeakMap();
   function preview(source) {
     if (previews.has(source)) return previews.get(source);
     const scale = Math.min(1, 480 / Math.max(source.width, source.height));
@@ -53,6 +55,28 @@ const Scan = (() => {
       if (score > best) { best = score; threshold = value; }
     }
     return threshold;
+  }
+
+  // When a desk and a page are both pale, a global threshold usually splits
+  // off the lettering. Try a second split near the surrounding desk tone.
+  function borderTone(values,width,height) {
+    const rim=[];
+    for (let x=0;x<width;x+=4) rim.push(values[x],values[(height-1)*width+x]);
+    for (let y=0;y<height;y+=4) rim.push(values[y*width],values[y*width+width-1]);
+    return rim.sort((a,b)=>a-b)[rim.length>>1];
+  }
+
+  function bridgeInk(values,width,height) {
+    const result=values.slice();
+    for (let y=2;y<height-2;y++) {
+      for (let x=2;x<width-2;x++) {
+        const i=y*width+x;
+        result[i]=Math.max(values[i],
+          Math.min(values[i-2],values[i+2]),Math.min(values[i-2*width],values[i+2*width]),
+          Math.min(values[i-2*width-2],values[i+2*width+2]),Math.min(values[i-2*width+2],values[i+2*width-2]));
+      }
+    }
+    return result;
   }
 
   const cross = (a,b,c) => (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0]);
@@ -117,7 +141,8 @@ const Scan = (() => {
         const t = j/20, pos = projectedPoint(matrix,x+du*t,y+dv*t);
         samples.push([pos[0]*width-.5,pos[1]*height-.5,4*t*(1-t)]);
       }
-      const range = Math.floor(Math.min(length*.23,Math.min(width,height)*.17));
+      const depth = Math.abs(cross(point, next, points[(side+2)%4]))*width*height/length;
+      const range = Math.floor(Math.min(length*.14,depth*.14,Math.min(width,height)*.12));
       let best = 0, bend = 0;
       for (let shift = -range; shift <= range; shift++) {
         const response = [];
@@ -127,7 +152,14 @@ const Scan = (() => {
           const xIn = Math.round(sx+2.5*nx), yIn = Math.round(sy+2.5*ny);
           if (Math.min(xOut,xIn) < 0 || Math.max(xOut,xIn) >= width || Math.min(yOut,yIn) < 0 || Math.max(yOut,yIn) >= height) continue;
           const outer = yOut*width+xOut, inner = yIn*width+xIn;
-          response.push(Math.max(polarity*(neutral[inner]-neutral[outer]),.85*polarity*(light[inner]-light[outer])));
+          let delta=Math.max(polarity*(neutral[inner]-neutral[outer]),.85*polarity*(light[inner]-light[outer]));
+          if (delta>0 && sx>=6 && sy>=6 && sx<width-6 && sy<height-6) {
+            const outside=Math.round(sy-5.5*ny)*width+Math.round(sx-5.5*nx);
+            const inside=Math.round(sy+5.5*ny)*width+Math.round(sx+5.5*nx);
+            const far=Math.max(polarity*(neutral[inside]-neutral[outside]),.85*polarity*(light[inside]-light[outside]));
+            delta=Math.min(delta,Math.max(0,far)*1.5);
+          }
+          response.push(delta);
         }
         if (response.length < samples.length*.65) continue;
         response.sort((a,b) => a-b);
@@ -135,7 +167,7 @@ const Scan = (() => {
         if (score > best) { best = score; bend = shift; }
       }
       strengths.push(Math.max(0,best));
-      if (best < 12 || Math.abs(bend) < 2.5) continue;
+      if (best < (polarity===1 ? 12 : 35) || Math.abs(bend) < 2.5) continue;
       // Shift slightly toward the paper at the fitted edge to avoid a colored fringe.
       midpoints[side][0] = clamp(midpoints[side][0]+(bend+1)*nx/width,0,1);
       midpoints[side][1] = clamp(midpoints[side][1]+(bend+1)*ny/height,0,1);
@@ -144,8 +176,10 @@ const Scan = (() => {
   }
 
   function trace(source,points) {
+    const saved=transferred.get(source);
+    if (saved?.points===points && saved.mids) return saved.mids;
     const frame = preview(source);
-    if (frame.leaf === points || frame.receipt === points) return edgeMidpoints(points);
+    if (frame.mids && frame.detected===points) return frame.mids;
     return traceEdges(frame,points,frame.polarity).midpoints;
   }
 
@@ -169,7 +203,7 @@ const Scan = (() => {
           };
           const gray=response(light), chrome=response(neutral);
           const delta=Math.abs(gray)>Math.abs(chrome) ? gray : chrome;
-          if (Math.abs(delta)>=8) edges.push([along-length/2,across,delta]);
+          if (Math.abs(delta)>=10) edges.push(along-length/2,across,Math.max(-42,Math.min(delta,42)));
         }
       }
       const margin=Math.ceil(length*.45), bins=breadth+2*margin+5;
@@ -177,9 +211,9 @@ const Scan = (() => {
       for (let step=-18;step<=18;step++) {
         const slope=step*.041;
         const positive=new Float32Array(bins), negative=new Float32Array(bins);
-        for (const [position,across,delta] of edges) {
-          const at=Math.round(across-position*slope)+margin;
-          (delta>0?positive:negative)[at]+=Math.min(Math.abs(delta),42);
+        for (let j=0;j<edges.length;j+=3) {
+          const at=Math.round(edges[j+1]-edges[j]*slope)+margin, delta=edges[j+2];
+          (delta>0?positive:negative)[at]+=Math.abs(delta);
         }
         [positive,negative].forEach((votes,sign)=>{
           for (let i=1;i<bins-2;i++) {
@@ -196,7 +230,7 @@ const Scan = (() => {
           if (unique.some(other=>Math.abs(other.center-line.center)<5 &&
             Math.abs(other.slope-line.slope)*length<11)) continue;
           unique.push(line);
-          if (unique.length===18) break;
+          if (unique.length===12) break;
         }
         return unique;
       });
@@ -238,28 +272,91 @@ const Scan = (() => {
           const scores=corners.map((point,i)=>strength(point,corners[(i+1)%4],polarity));
           if (scores.some(value=>value<7)) continue;
           const score=(Math.min(...scores)*2+scores.reduce((a,b)=>a+b,0))*Math.sqrt(wide*tall/(w*h));
-          if (score>bestScore) { bestScore=score; best=quad; }
+          if (score>bestScore) { bestScore=score; best={quad,polarity}; }
         }
       }
     }
     return best;
   }
 
+  // A deep shadow can eat a corner of the connected component. Fit the four
+  // boundaries to light transitions and extrapolate through the missing parts.
+  function fitPerimeter(frame, points, polarity) {
+    const {width:w,height:h,neutral,light}=frame;
+    const lines=points.map(([x,y],side)=>{
+      const [a,b]=points[(side+1)%4], dx=(a-x)*w, dy=(b-y)*h;
+      const length=Math.hypot(dx,dy), nx=-dy/length, ny=dx/length;
+      const start=[x*w-.5,y*h-.5], end=[a*w-.5,b*h-.5];
+      const line=[start,end];
+      if (length<35 || ((x===a && (x===0 || x===1)) || (y===b && (y===0 || y===1)))) return line;
+      const range=Math.ceil(Math.min(length*.13,Math.min(w,h)*.105));
+      const samples=[];
+      for (let i=1;i<32;i++) {
+        const t=i/32, px=start[0]+t*dx, py=start[1]+t*dy;
+        let best=12, offset=0;
+        for (let k=-range;k<=range;k++) {
+          const sx=px+nx*k, sy=py+ny*k;
+          if (sx<3 || sy<3 || sx>w-4 || sy>h-4) continue;
+          const inside=Math.round(sy+ny*2)*w+Math.round(sx+nx*2);
+          const outside=Math.round(sy-ny*2)*w+Math.round(sx-nx*2);
+          const delta=polarity*(neutral[inside]-neutral[outside]);
+          const bright=polarity*(light[inside]-light[outside]);
+          // Paper transitions persist for more than the width of an ink stroke.
+          const score=Math.max(delta,bright*.82)-Math.abs(k)*1.4;
+          if (score>best) { best=score; offset=k; }
+        }
+        if (best>12) samples.push([t,offset]);
+      }
+      if (samples.length<17) return line;
+      let best=0, intercept=0, slope=0;
+      for (let i=0;i<samples.length;i++) {
+        const [t,s]=samples[i];
+        for (let j=i+1;j<samples.length;j++) {
+          const [u,o]=samples[j];
+          if (u-t<.36) continue;
+          const m=(o-s)/(u-t), c=s-t*m;
+          let score=0;
+          for (const [v,d] of samples) score+=Math.max(0,1-Math.abs(d-c-v*m)*.24);
+          if (score>best) { best=score; intercept=c; slope=m; }
+        }
+      }
+      if (best<13 || Math.abs(slope)>length*.18) return line;
+      return line.map(([px,py],i)=>{
+        const amount=clamp(intercept+i*slope,-range,range);
+        return [px+amount*nx,py+amount*ny];
+      });
+    });
+    const refined=lines.map(([a,b],side)=>{
+      const [c,d]=lines[(side+3)%4];
+      const t=cross(c,d,a)/(cross(c,d,a)-cross(c,d,b));
+      return [clamp((a[0]+t*(b[0]-a[0])+.5)/w,0,1),clamp((a[1]+t*(b[1]-a[1])+.5)/h,0,1)];
+    });
+    return refined.every(pair=>pair.every(Number.isFinite)) && valid(refined) ? refined : points;
+  }
+
   // Find an oblique notebook gutter from repeated rules ending on both sides
-  // of a narrow blank strip. Only isolate a leaf when it clearly dominates.
+  // of a blank strip. Only isolate a leaf if the facing page runs off frame.
   function notebookLeaf(source, points) {
+    const leftEdge=Math.max(points[0][0],points[3][0])<.025;
+    const rightEdge=Math.min(points[1][0],points[2][0])>.975;
+    if (!leftEdge && !rightEdge) return null;
     const scale = Math.min(1,480/Math.max(source.width,source.height));
     const thumb = canvas(Math.max(1,Math.round(source.width*scale)),Math.max(1,Math.round(source.height*scale)));
     pixels(thumb).drawImage(source,0,0,thumb.width,thumb.height);
     const {width:w,height:h,light} = preview(straighten(thumb,points));
     if (w<150 || h<180) return null;
     const stride=w+1, prefix=new Uint16Array(stride*h);
-    for (let y=0; y<h; y++) {
-      for (let x=0; x<w; x++) prefix[y*stride+x+1]=prefix[y*stride+x]+(light[y*w+x]<210);
+    for (let y=2; y<h-2; y++) {
+      for (let x=0; x<w; x++) {
+        const at=y*w+x;
+        const ink=Math.min(light[at-2*w],light[at+2*w])-light[at]>10;
+        prefix[y*stride+x+1]=prefix[y*stride+x]+ink;
+      }
     }
     const gap=Math.max(2,Math.round(w*.012)), band=Math.round(w*.062);
     let best=null, bestScore=0;
     for (const side of [-1,1]) {
+      if ((side===1 && !rightEdge) || (side===-1 && !leftEdge)) continue;
       for (let offset=.16; offset<=.33; offset+=.008) {
         const middle=side<0 ? offset : 1-offset;
         for (let tilt=-.18; tilt<=.18; tilt+=.014) {
@@ -273,8 +370,8 @@ const Scan = (() => {
               const at=y*stride+x;
               const darkLeft=prefix[at-gap]-prefix[at-gap-band];
               const darkRight=prefix[at+gap+band]-prefix[at+gap];
-              leftRules+=darkLeft>=band*.29;
-              rightRules+=darkRight>=band*.29;
+              leftRules+=darkLeft>=band*.49;
+              rightRules+=darkRight>=band*.49;
               blankInk+=prefix[at+gap]-prefix[at-gap];
             }
             left+=leftRules;
@@ -283,7 +380,7 @@ const Scan = (() => {
           }
           const blankRatio=blankInk/(h*.68*2*gap);
           const score=Math.min(left,right)-blankRatio*h*1.3;
-          if (sections<3 || Math.min(left,right)<11 || blankRatio>.021 || score<=bestScore) continue;
+          if (sections<3 || Math.min(left,right)<10 || blankRatio>.012 || score<=bestScore) continue;
           bestScore=score;
           best={side,middle,tilt};
         }
@@ -293,22 +390,30 @@ const Scan = (() => {
     const {side,middle,tilt}=best, inset=-side*.005;
     const top=middle-tilt*.5+inset, bottom=middle+tilt*.5+inset;
     const matrix=projection(points);
-    const leaf=side>0 ? [[0,0],[top,0],[bottom,1],[0,1]] : [[top,0],[1,0],[1,1],[bottom,1]];
+    // Leave the dark binding and the notebook cover outside the selected leaf.
+    const leaf=side>0 ? [[0,0],[top,.014],[bottom,.994],[0,.994]] : [[top,.014],[1,0],[1,.994],[bottom,.994]];
     return leaf.map(([x,y])=>projectedPoint(matrix,x,y));
   }
 
   function detect(source) {
+    if (transferred.has(source)) return transferred.get(source).points;
     const frame = preview(source), {width,height} = frame;
-    frame.receipt = receiptOutline(frame);
-    if (frame.receipt) return frame.receipt;
-    let winner = null, best = 0;
+    if ('detected' in frame) return frame.detected;
+    let winner = null, best = 0, edgeCount = 0;
     const candidates = new Set();
-    for (const channel of ['neutral','light','inverted']) {
-      if (channel === 'inverted' && winner) break;
+    for (const channel of ['neutral','light','paper','inverted']) {
+      if (winner && (channel==='inverted' || (channel==='paper' && edgeCount===4))) break;
+      if (channel==='paper' && borderTone(frame.neutral,width,height)<145) continue;
       const polarity = channel === 'inverted' ? -1 : 1;
-      const values = polarity === 1 ? frame[channel] : Uint8Array.from(frame.light, light => 255-light);
+      const values = channel==='paper' ? bridgeInk(frame.neutral.map((ink,i)=>
+        Math.max(0,ink-.65*(frame.light[i]-ink))),width,height)
+        : polarity === 1 ? frame[channel] : Uint8Array.from(frame.light, light => 255-light);
       const split = splitThreshold(values);
-      for (const threshold of new Set([split,Math.max(4,split-30),Math.min(245,split+18)])) {
+      const border=borderTone(values,width,height);
+      const thresholds=new Set(channel==='paper' ? [] : [split,Math.max(4,split-30),Math.min(245,split+18)]);
+      if (channel==='paper' || border>split || polarity<0) thresholds.add(Math.min(249,border+5));
+      if (channel==='paper') thresholds.add(border+1);
+      for (const threshold of thresholds) {
         const seen = new Uint8Array(values.length), queue = new Int32Array(values.length);
         for (let start = 0; start < values.length; start++) {
           if (seen[start] || values[start] <= threshold) continue;
@@ -331,34 +436,88 @@ const Scan = (() => {
           if (!points || !valid(points,.08)) continue;
           const key = polarity + ':' + points.flat().map(n => Math.round(n*180)).join(',');
           if (candidates.has(key)) continue;
-          candidates.add(key);
           const area = (cross(points[0],points[1],points[2])+cross(points[0],points[2],points[3]))*.5;
           if (tail/(values.length*area) < .44) continue;
           // A darker sheet against a bright desk needs strong evidence across its outline.
           if (polarity < 0 && (area < .18 || frame.light[queue[tail>>1]] < 105)) continue;
+          candidates.add(key);
           const {strengths} = traceEdges(frame,points,polarity);
-          const edges = strengths.filter(n => n > 9);
-          if (edges.length < (polarity < 0 ? 4 : 2)) continue;
+          const edges = strengths.filter(n => n > (polarity<0 && area>.36 ? 4 : 9));
+          if (edges.length < (polarity < 0 ? 4 : 2)) {
+            // On a near-white desk even a few levels of contrast can delineate
+            // a solid sheet if the component fills the entire proposed area.
+            if (polarity!==-1 || area<.4 || tail<.955*area*values.length || Math.min(...strengths)<1.5) continue;
+          }
           const support = strengths.reduce((total,value) => total+Math.min(120,value),0)/4;
           const score = (support+14) * Math.sqrt(area);
-          if (score > best) { best = score; winner = points; frame.polarity = polarity; }
+          if (score > best) { best = score; winner = points; frame.polarity = polarity; edgeCount=edges.length; }
         }
       }
     }
-    if (winner) winner = recoverClippedCorner(frame,winner);
-    let leaf = notebookLeaf(source,winner ?? box());
-    if (winner) {
-      // A shadow can break a notebook page into separate connected regions.
-      // Check the whole frame when the segmented crop is unusually tight.
-      const area = (cross(winner[0],winner[1],winner[2])+cross(winner[0],winner[2],winner[3]))*.5;
-      if (area < .74) {
-        const fullLeaf = notebookLeaf(source,box());
-        if (fullLeaf && fullLeaf.some(([x,y]) =>
-          winner.some((point,index)=>cross(point,winner[(index+1)%4],[x,y])<-.055))) leaf = fullLeaf;
+    if (winner && edgeCount<4 && frame.polarity>0) winner=fitPerimeter(frame,recoverClippedCorner(frame,winner),frame.polarity);
+    else if (winner && edgeCount===4 && narrow(source,winner)) {
+      // A missing tip on a long receipt can bias a short end by several
+      // degrees. Refit only mismatched ends, keeping genuine bowed edges.
+      const angle=(a,b)=>Math.atan2((winner[b][1]-winner[a][1])*height,(winner[b][0]-winner[a][0])*width);
+      if (Math.abs(angle(0,1)-angle(3,2))>.055) {
+        const before=traceEdges(frame,winner,frame.polarity).strengths;
+        const fitted=fitPerimeter(frame,winner,frame.polarity);
+        const after=traceEdges(frame,fitted,frame.polarity).strengths;
+        if (after.every((strength,i)=>strength>=before[i]*.92) &&
+            after[0]+after[2]>before[0]+before[2]) winner=fitted;
       }
     }
-    frame.leaf = leaf;
-    return leaf ?? winner;
+    const area=winner ? (cross(winner[0],winner[1],winner[2])+cross(winner[0],winner[2],winner[3]))*.5 : 0;
+    // Check for the whole page first. A crease or ruled column inside a larger
+    // sheet can otherwise look like the long edge of a narrow receipt.
+    frame.leaf=notebookLeaf(source,winner ?? box());
+    if (frame.leaf) winner=frame.leaf;
+    else if (edgeCount<4 && area<.54) {
+      const receipt=receiptOutline(frame);
+      if (receipt) {
+        const q=receipt.quad;
+        const receiptArea=(cross(q[0],q[1],q[2])+cross(q[0],q[2],q[3]))*.5;
+        if (receiptArea>=area*.87 && (!winner || narrow(source,winner) || receiptArea>area*1.22)) {
+          frame.polarity=receipt.polarity;
+          winner=fitPerimeter(frame,q,frame.polarity);
+          edgeCount=4;
+        }
+      }
+    }
+    if (winner) {
+      const {midpoints,strengths}=traceEdges(frame,winner,frame.polarity);
+      if (frame.leaf) {
+        const straight=edgeMidpoints(winner);
+        const gutter=winner[1][0]>.975 ? 3 : 1;
+        midpoints[gutter]=straight[gutter];
+      } else if (narrow(source,winner) && edgeCount===4 && strengths.every(n=>n>9) &&
+        !inkBeyondSides(frame,winner)) frame.receipt=winner;
+      frame.mids=midpoints;
+    }
+    frame.detected=winner;
+    return winner;
+  }
+
+  // Print continuing just across a proposed receipt boundary is a common
+  // symptom of locking onto a fold. Ask for review instead of accepting it.
+  function inkBeyondSides({width:w,height:h,light,neutral},points) {
+    const matrix=projection(points);
+    for (const side of [0,1]) {
+      let printed=0, paper=0;
+      for (let j=1;j<100;j++) {
+        let strokes=0;
+        for (let k=1;k<=12;k++) {
+          const [x,y]=projectedPoint(matrix,side+(side?1:-1)*(.025+k*.018),j/100);
+          if (x<.01 || y<.02 || x>.99 || y>.98) continue;
+          const at=Math.floor(y*h)*w+Math.floor(x*w);
+          paper+=neutral[at]>143;
+          if (Math.min(light[at-2*w],light[at+2*w])-light[at]>14) strokes++;
+        }
+        if (strokes>=2) printed++;
+      }
+      if (printed>6 && paper>540) return true;
+    }
+    return false;
   }
 
   function recoverClippedCorner(frame, points) {
@@ -405,7 +564,128 @@ const Scan = (() => {
     return [x1 - x0 + g * x1, x3 - x0 + h * x3, x0, y1 - y0 + g * y1, y3 - y0 + h * y3, y0, g, h];
   }
 
-  function straighten(source, points, midpoints, inset = 0) {
+  // Follow long horizontal rules on a small perspective-corrected copy. Fitting
+  // displacements across several rows keeps handwriting and isolated marks
+  // from pulling the page around. The final image is sampled only once.
+  function ruledWarp(source, points, mids, width, height) {
+    const scale=Math.min(1,760/Math.max(source.width,source.height));
+    if (width*scale<110 || height*scale<130) return null;
+    const small=canvas(Math.round(source.width*scale),Math.round(source.height*scale));
+    const ctx=pixels(small);
+    ctx.imageSmoothingQuality='high';
+    ctx.drawImage(source,0,0,small.width,small.height);
+    const flat=straighten(small,points,mids), w=flat.width, h=flat.height;
+    const data=pixels(flat).getImageData(0,0,w,h).data;
+    const count=2*Math.max(4,Math.floor(w/35))+1, step=w/count, center=count>>1;
+    const bands=[];
+    for (let i=0;i<count;i++) {
+      const contrast=new Float32Array(h), signal=new Float32Array(h);
+      const left=Math.round(i*step), right=Math.round((i+1)*step);
+      for (let y=3;y<h-3;y++) {
+        let strength=0;
+        for (let x=left;x<right;x++) {
+          const at=(y*w+x)*4+1;
+          const local=Math.min(data[at-12*w],data[at+12*w])-data[at];
+          strength+=clamp(local-4,0,65);
+        }
+        contrast[y]=strength/(right-left);
+      }
+      for (let y=4;y<h-4;y++) signal[y]=contrast[y]+.48*(contrast[y-1]+contrast[y+1]);
+      bands.push(signal);
+    }
+    const lines=[];
+    for (let y=5;y<h-5;y++) {
+      const ridge=bands[center];
+      if (ridge[y]<11 || ridge[y]<ridge[y-1] || ridge[y]<=ridge[y+1]) continue;
+      const values=new Float32Array(count);
+      let length=0;
+      for (const dir of [-1,1]) {
+        let row=y, slope=0, misses=0;
+        for (let i=center;i>=0 && i<count;i+=dir) {
+          const signal=bands[i], expected=row+slope;
+          const radius=i===center ? 0 : Math.ceil(step*.23);
+          let peak=0, at=0;
+          for (let j=Math.max(4,Math.round(expected)-radius);j<=Math.min(h-5,Math.round(expected)+radius);j++) {
+            const score=signal[j]-Math.abs(j-expected)*2.2;
+            if (score>peak) { peak=score; at=j; }
+          }
+          if (peak<8) {
+            if (++misses>1) break;
+            row=expected;
+            continue;
+          }
+          const next=at+(signal[at+1]-signal[at-1])/(2*signal[at]-signal[at-1]-signal[at+1]+.001)*.5;
+          if (Math.abs(next-at)>.8 || Math.abs(next-y)>w*.115) break;
+          if (i!==center) slope=.48*slope+.52*(next-row);
+          if (!values[i]) length++;
+          values[i]=row=next;
+          misses=0;
+        }
+      }
+      if (length<count*.69) continue;
+      const median=values.filter(Boolean).sort()[length>>1];
+      if (lines.length && median-lines.at(-1).median<6) continue;
+      lines.push({values,median});
+    }
+    if (lines.length<4 || lines.at(-1).median-lines[0].median<h*.32) return null;
+    const fits=Array.from({length:5},()=>new Float32Array(count).fill(NaN));
+    let validBands=0;
+    for (let i=0;i<count;i++) {
+      let intercept=0, slope=0, good=false;
+      for (const limit of [Infinity,Math.max(2,w*.007)]) {
+        let n=0, x=0, y=0, xx=0, xy=0;
+        for (const line of lines) {
+          if (!line.values[i]) continue;
+          const t=line.median/h, diff=line.values[i]-line.median;
+          if (Math.abs(diff-intercept-slope*t)>limit) continue;
+          n++; x+=t; y+=diff; xx+=t*t; xy+=t*diff;
+        }
+        if (n<Math.max(3,lines.length*.55) || n*xx-x*x<.01*n*n) { good=false; break; }
+        slope=(n*xy-x*y)/(n*xx-x*x);
+        intercept=(y-slope*x)/n;
+        good=true;
+      }
+      if (!good) continue;
+      validBands++;
+      // A crease can flatten out halfway down the sheet. Retain a smoothed
+      // local residual at five heights when nearby lines agree.
+      fits.forEach((fit,index)=>{
+        const v=index/(fits.length-1), nearby=[];
+        for (const {values,median} of lines) {
+          const row=median/h;
+          if (!values[i] || Math.abs(row-v)>.23) continue;
+          const residual=values[i]-median-intercept-slope*row;
+          if (Math.abs(residual)<w*.026) nearby.push(residual);
+        }
+        nearby.sort((a,b)=>a-b);
+        fit[i]=intercept+slope*v+(nearby.length>=2 ? nearby[nearby.length>>1] : 0);
+      });
+    }
+    if (validBands<count*.7) return null;
+    const maps=[];
+    for (const fit of fits) {
+      const smoothed=new Float32Array(count);
+      for (let i=0;i<count;i++) {
+        let l=i,r=i;
+        while (l>0 && isNaN(fit[l])) l--;
+        while (r<count-1 && isNaN(fit[r])) r++;
+        const c=Number.isNaN(fit[l]) ? fit[r] : Number.isNaN(fit[r]) ? fit[l]
+          : l===r ? fit[i] : fit[l]+(fit[r]-fit[l])*(i-l)/(r-l);
+        const a=fit[i-1], b=fit[i+1];
+        smoothed[i]=.76*c+.12*(isNaN(a)?c:a)+.12*(isNaN(b)?c:b);
+        if (Math.abs(smoothed[i])>Math.min(w*.12,h*.06) || (i && Math.abs(smoothed[i]-smoothed[i-1])>step*.32)) return null;
+      }
+      const map=new Float32Array(width);
+      for (let x=0;x<width;x++) {
+        const pos=clamp((x+.5)/width*count-.5,0,count-1), i=Math.floor(pos);
+        map[x]=(smoothed[i]*(1-pos+i)+smoothed[Math.min(count-1,i+1)]*(pos-i))/h;
+      }
+      maps.push(map);
+    }
+    return maps;
+  }
+
+  function straighten(source, points, midpoints, inset = 0, autoFlatten = false) {
     const distance = ([x,y],[a,b]) => Math.hypot((x-a)*source.width,(y-b)*source.height);
     let w = Math.max(distance(points[0],points[1]),distance(points[3],points[2]));
     let h = Math.max(distance(points[0],points[3]),distance(points[1],points[2]));
@@ -415,10 +695,10 @@ const Scan = (() => {
     const ax = (a-.5*g)*source.width, ay = (d-.5*g)*source.height;
     const bx = (b-.5*k)*source.width, by = (e-.5*k)*source.height;
     const extent = Math.max(source.width,source.height), focalSquared = -(ax*bx+ay*by)/(g*k);
-    if (focalSquared > (.35*extent)**2 && focalSquared < (3*extent)**2 && Math.abs(g*k) > .001) {
+    if (focalSquared > (.35*extent)**2 && focalSquared < (1.8*extent)**2 && Math.abs(g*k) > .001) {
       const aspect = Math.sqrt((ax*ax+ay*ay+focalSquared*g*g)/(bx*bx+by*by+focalSquared*k*k));
-      if (aspect > w/h) w = Math.min(w*1.65,h*aspect);
-      else h = Math.min(h*1.65,w/aspect);
+      if (aspect > w/h) w = Math.min(w*1.35,h*aspect);
+      else h = Math.min(h*1.35,w/aspect);
     }
     const scale = Math.min(1,4608/Math.max(w,h),Math.sqrt(14e6/(w*h)));
     const width = Math.max(1,Math.round(w*scale)), height = Math.max(1,Math.round(h*scale));
@@ -433,17 +713,22 @@ const Scan = (() => {
       ctx.drawImage(source,0,0,output.width,output.height);
       return output;
     }
+    const warp=autoFlatten && ruledWarp(source,points,midpoints,width,height);
     const image = ctx.createImageData(output.width,output.height);
     const input = pixels(source).getImageData(0,0,source.width,source.height).data;
     for (let y = 0, at = 0; y < output.height; y++) {
-      const v = inset+(y+.5)/output.height*(1-2*inset);
-      const bendV = 4*v*(1-v);
-      const horizontalX = (1-v)*bends[0][0]+v*bends[2][0];
-      const horizontalY = (1-v)*bends[0][1]+v*bends[2][1];
+      const row = inset+(y+.5)/output.height*(1-2*inset);
+      const fade = Math.min(1,row*16,(1-row)*16);
+      const segment=warp ? row*(warp.length-1) : 0, index=Math.floor(segment), mix=segment-index;
+      const above=warp && warp[index], below=warp && warp[index+1];
       for (let x = 0; x < output.width; x++,at += 4) {
+        const v = warp ? row+fade*((1-mix)*above[x]+mix*below[x]) : row;
         const u = inset+(x+.5)/output.width*(1-2*inset), z = 1+g*u+k*v;
         let px = (a*u+b*v+c)/z, py = (d*u+e*v+f)/z;
         if (curved) {
+          const bendV = 4*v*(1-v);
+          const horizontalX = (1-v)*bends[0][0]+v*bends[2][0];
+          const horizontalY = (1-v)*bends[0][1]+v*bends[2][1];
           const bendU = 4*u*(1-u);
           px += bendU*horizontalX + bendV*((1-u)*bends[3][0]+u*bends[1][0]);
           py += bendU*horizontalY + bendV*((1-u)*bends[3][1]+u*bends[1][1]);
@@ -463,83 +748,23 @@ const Scan = (() => {
     return output;
   }
 
-  function cleanupMap(source) {
-    const scale = Math.min(1, 760/Math.max(source.width,source.height));
-    const w = Math.max(1,Math.round(source.width*scale)), h = Math.max(1,Math.round(source.height*scale));
-    const ctx = pixels(canvas(w,h));
-    ctx.drawImage(source,0,0,w,h);
-    const {data} = ctx.getImageData(0,0,w,h);
-    let light = new Uint8Array(w*h);
-    for (let i=0; i<light.length; i++) light[i] = luma(data[4*i],data[4*i+1],data[4*i+2]);
-    const outside = new Uint8Array(light.length), queue = new Int32Array(light.length);
-    let head = 0, tail = 0;
-    function visit(i) {
-      if (outside[i]) return;
-      const x=i%w, y=Math.floor(i/w), edge=Math.min(x/w,(w-1-x)/w,y/h,(h-1-y)/h);
-      if (edge > .15) return;
-      const r=data[i*4], g=data[i*4+1], b=data[i*4+2];
-      const chroma=Math.max(r,g,b)-Math.min(r,g,b);
-      if (chroma < 44 && !(edge < .028 && light[i] < 110)) return;
-      outside[i]=1;
-      queue[tail++]=i;
-    }
-    for (let x=0; x<w; x++) { visit(x); visit((h-1)*w+x); }
-    for (let y=0; y<h; y++) { visit(y*w); visit(y*w+w-1); }
-    while (head<tail) {
-      const i=queue[head++];
-      if (i%w) visit(i-1);
-      if (i%w<w-1) visit(i+1);
-      if (i>=w) visit(i-w);
-      if (i+w<light.length) visit(i+w);
-    }
-    const observed = light;
-    // Closing estimates paper brightness through letters, table rules, and QR modules.
-    const radius=Math.max(2,Math.round(Math.min(w,h)*.014));
-    for (const choose of [Math.max,Math.min]) {
-      for (const [stride, extent] of [[1,w],[w,h]]) {
-        const next=new Uint8Array(light.length);
-        for (let i=0; i<light.length; i++) {
-          const axis=stride===1 ? i%w : Math.floor(i/w);
-          let value=light[i];
-          for (let d=Math.max(-axis,-radius); d<=Math.min(extent-1-axis,radius); d++) value=choose(value,light[i+d*stride]);
-          next[i]=value;
-        }
-        light=next;
-      }
-    }
-    return {w,h,outside,light,observed};
-  }
-
-  function shadowBoundary(model,x,y,value,local) {
-    if (local-value < 22 || value < 25) return local;
-    const {w,h,light,observed,outside} = model;
-    let best = 22, estimate = local;
-    for (let row=Math.max(0,y-2); row<=Math.min(h-1,y+2); row++) {
-      for (let col=Math.max(0,x-2); col<=Math.min(w-1,x+2); col++) {
-        const i=row*w+col;
-        if (outside[i] || light[i]-observed[i]>11) continue;
-        const score=Math.abs(observed[i]-value)+3*(Math.abs(col-x)+Math.abs(row-y));
-        if (score<best) { best=score; estimate=light[i]; }
-      }
-    }
-    return estimate;
-  }
-
   function deskewAngle(source) {
     const {width,height,light} = preview(source);
     const edges = [];
     for (let y=Math.ceil(height*.05); y<height*.95-1; y++) {
       for (let x=Math.ceil(width*.06); x<width*.94-1; x++) {
         const at=y*width+x, delta=Math.abs(light[at-width]-light[at+width]);
-        if (delta>28 && delta>Math.abs(light[at-1]-light[at+1])*1.1) edges.push([x-width/2,y,Math.min(90,delta)]);
+        if (delta>22 && delta>Math.abs(light[at-1]-light[at+1])*1.1) edges.push(x-width/2,y,Math.min(90,delta));
       }
     }
-    if (edges.length<150) return 0;
+    if (edges.length<450) return 0;
+    const margin=Math.ceil(width*.11);
+    const histogram=new Float32Array(height+2*margin+3);
     function score(angle) {
-      const slope=Math.tan(angle*Math.PI/180), margin=Math.ceil(width*.07);
-      const histogram=new Float32Array(height+2*margin+3);
-      for (const [x,y,weight] of edges) {
-        const pos=y-x*slope+margin, row=Math.floor(pos), fractional=pos-row;
+      const slope=Math.tan(angle*Math.PI/180);
+      histogram.fill(0);
+      for (let i=0;i<edges.length;i+=3) {
+        const pos=edges[i+1]-edges[i]*slope+margin, row=Math.floor(pos), fractional=pos-row, weight=edges[i+2];
         histogram[row]+=weight*(1-fractional);
         histogram[row+1]+=weight*fractional;
       }
@@ -547,7 +772,7 @@ const Scan = (() => {
     }
     const zero=score(0);
     let best=zero, angle=0;
-    for (let guess=-6; guess<=6; guess+=.25) {
+    for (let guess=-10; guess<=10; guess+=.25) {
       const result=score(guess);
       if (result>best) { best=result; angle=guess; }
     }
@@ -556,7 +781,7 @@ const Scan = (() => {
       const guess=coarse+offset*.05, result=score(guess);
       if (result>best) { best=result; angle=guess; }
     }
-    return Math.abs(angle)<.15 || best<zero*1.025 ? 0 : -angle;
+    return Math.abs(angle)<.15 || best<zero*(1.025+Math.abs(angle)*.003) ? 0 : -angle;
   }
 
   function deskew(source, fineAngle = 0, auto = true) {
@@ -564,12 +789,15 @@ const Scan = (() => {
     if (Math.abs(angle)<.05) return source;
     const radians=angle*Math.PI/180, sin=Math.abs(Math.sin(radians)), cos=Math.cos(radians);
     const w=source.width, h=source.height;
-    const fit=Math.min(w/(w*cos+h*sin),h/(h*cos+w*sin));
-    const output=canvas(w,h), ctx=pixels(output);
+    // Expand the working surface to keep the original character detail on
+    // long, narrow receipts. Respect the same memory limit as straighten().
+    const boxWidth=w*cos+h*sin, boxHeight=h*cos+w*sin;
+    const fit=Math.min(1,4608/Math.max(boxWidth,boxHeight),Math.sqrt(14e6/(boxWidth*boxHeight)));
+    const output=canvas(Math.ceil(boxWidth*fit),Math.ceil(boxHeight*fit)), ctx=pixels(output);
     ctx.fillStyle='white';
-    ctx.fillRect(0,0,w,h);
+    ctx.fillRect(0,0,output.width,output.height);
     ctx.imageSmoothingQuality='high';
-    ctx.translate(w/2,h/2);
+    ctx.translate(output.width/2,output.height/2);
     ctx.rotate(radians);
     ctx.scale(fit,fit);
     ctx.drawImage(source,-w/2,-h/2);
@@ -577,76 +805,38 @@ const Scan = (() => {
   }
 
   function finish(source, filter, rotation, strength = 'normal') {
-    if (filter === 'color' && rotation % 360 === 0) return source;
+    const page = filter === 'color' ? source : Clarity.enhance(source,filter,strength);
+    if (rotation % 360 === 0) return page;
     const sideways = rotation % 180 !== 0;
-    const output = canvas(sideways ? source.height : source.width, sideways ? source.width : source.height);
+    const output = canvas(sideways ? page.height : page.width, sideways ? page.width : page.height);
     const ctx = pixels(output);
     ctx.translate(output.width/2,output.height/2);
     ctx.rotate(rotation*Math.PI/180);
-    ctx.drawImage(source,-source.width/2,-source.height/2);
-    if (filter === 'color') return output;
-    const {width:w,height:h} = output;
-    const image = ctx.getImageData(0,0,w,h), data = image.data;
-    const light = new Uint8Array(w*h);
-    for (let i = 0; i < light.length; i++) light[i] = Math.round(luma(data[i*4],data[i*4+1],data[i*4+2]));
-    const adaptive = filter === 'clean' || filter === 'bw';
-    const cleanup = adaptive ? cleanupMap(output) : null;
-    const gain = strength === 'strong' ? 2.35 : strength === 'soft' ? 1.45 : 1.9;
-    const threshold = strength === 'strong' ? .07 : strength === 'soft' ? .14 : .105;
-    for (let y = 0; y < h; y++) {
-      const sy = adaptive ? clamp((y+.5)*cleanup.h/h-.5,0,cleanup.h-1) : 0;
-      const ly = Math.floor(sy), dy = sy-ly;
-      const nw = adaptive ? ly*cleanup.w : 0, sw = adaptive ? Math.min(ly+1,cleanup.h-1)*cleanup.w : 0;
-      for (let x = 0; x < w; x++) {
-        const at = y*w+x, i = at*4, value = light[at];
-        let detail = 0;
-        if (x && y && x+1 < w && y+1 < h) {
-          detail = clamp((value-(light[at-1]+light[at+1]+light[at-w]+light[at+w])*.25)*.8,-18,18);
-        }
-        if (!adaptive) {
-          data[i] = data[i+1] = data[i+2] = value+detail;
-          continue;
-        }
-        const sx=clamp((x+.5)*cleanup.w/w-.5,0,cleanup.w-1);
-        const lx=Math.floor(sx), rx=Math.min(lx+1,cleanup.w-1);
-        if (cleanup.outside[Math.round(sy)*cleanup.w+Math.round(sx)]) {
-          data[i]=data[i+1]=data[i+2]=255;
-          continue;
-        }
-        const dx=sx-lx;
-        const lightingAtPixel=(1-dy)*((1-dx)*cleanup.light[nw+lx]+dx*cleanup.light[nw+rx])+dy*((1-dx)*cleanup.light[sw+lx]+dx*cleanup.light[sw+rx]);
-        const local = shadowBoundary(cleanup,Math.round(sx),Math.round(sy),value,lightingAtPixel);
-        // Compare ink with the local paper level, even when the shadow is deep.
-        const illumination = Math.max(24,local);
-        const contrast = (illumination-value-detail*.3)/illumination;
-        // Local edges can be pale ink even when their average brightness is close to paper.
-        const ink = Math.max(0,contrast-threshold,contrast-.17+Math.max(0,-detail-3)*.011);
-        if (filter === 'bw') {
-          // Keep gray coverage on the edges of letters rather than thickening every stroke.
-          const tone = (1-clamp(ink*gain*1.08,0,1))*255;
-          data[i] = data[i+1] = data[i+2] = tone;
-          continue;
-        }
-        const whitened = 255-clamp(ink*gain,0,1)*255;
-        // Preserve ink color while keeping near-white paper neutral under colored shadows.
-        const colorStrength = clamp((255-whitened)/45,0,1);
-        for (let channel = 0; channel < 3; channel++) {
-          data[i+channel] = whitened+(data[i+channel]-value)*colorStrength;
-        }
-      }
-    }
-    ctx.putImageData(image,0,0);
+    ctx.drawImage(page,-page.width/2,-page.height/2);
     return output;
   }
 
-
-  const isReceipt = (source,points) => Boolean(points && previews.get(source)?.receipt === points);
-  function needsCropReview(source,points) {
-    const frame = previews.get(source);
-    if (!frame || frame.leaf===points || frame.receipt===points) return false;
+  function isReceipt(source,points) {
+    const saved=transferred.get(source);
+    if (saved?.points===points) return Boolean(saved.receipt);
+    return Boolean(points && previews.get(source)?.receipt===points);
+  }
+  function narrow(source,points) {
     const length = (i,j)=>Math.hypot(
       (points[i][0]-points[j][0])*source.width,(points[i][1]-points[j][1])*source.height);
     return (length(0,1)+length(2,3))/(length(0,3)+length(1,2)) < .66;
   }
-  return {box,canvas,pixels,clamp,valid,detect,trace,edgeMidpoints,straighten,deskew,finish,isReceipt,needsCropReview};
+  function needsCropReview(source,points) {
+    const saved=transferred.get(source);
+    if (saved?.points===points) return Boolean(saved.review);
+    const frame=previews.get(source);
+    if (!frame || frame.leaf===points || frame.receipt===points) return false;
+    return narrow(source,points);
+  }
+  function remember(source,{points,mids,receipt,review}) {
+    if (!points) return;
+    transferred.set(source,{points,mids,receipt,review});
+  }
+  return {box,canvas,pixels,clamp,valid,detect,trace,edgeMidpoints,straighten,deskew,finish,isReceipt,needsCropReview,remember};
 })();
+self.Scan=Scan;

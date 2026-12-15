@@ -1,0 +1,6 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+<defs><linearGradient id="lift" x2=".8" y2="1"><stop stop-color="#7969ff"/><stop offset="1" stop-color="#4338d9"/></linearGradient></defs>
+<path d="M3 13Q3 9 7 8L33 2Q37 1 37 5V29Q37 33 33 34L7 40Q3 41 3 37Z" fill="#a59bff"/>
+<path d="M10 18Q10 14 14 13L40 7Q44 6 44 10V34Q44 38 40 39L14 45Q10 46 10 42Z" fill="url(#lift)"/>
+<path d="M18 24 36 20M18 31 30 28.3" fill="none" stroke="white" stroke-linecap="round" stroke-width="3.5"/>
+</svg>

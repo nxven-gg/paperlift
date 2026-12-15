@@ -1,0 +1,166 @@
+"""Run with Python, pypdf and Playwright (Chromium and WebKit installed).
+All data is synthetic. No camera, relay or live site is needed.
+"""
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import tempfile
+import threading
+import zipfile
+
+from playwright.sync_api import sync_playwright
+from pypdf import PdfReader
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Server(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+def download(page, selector, path):
+    with page.expect_download() as ticket:
+        page.locator(selector).click()
+    ticket.value.save_as(path)
+    return path
+
+
+def check_engine(engine, url, output):
+    browser = engine.launch()
+    mobile = engine.name == 'webkit'
+    context = browser.new_context(viewport=dict(width=390, height=844) if mobile else dict(width=1366, height=860),
+                                  is_mobile=mobile, has_touch=mobile, accept_downloads=True)
+    page = context.new_page()
+    page.set_default_timeout(12000)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('response', lambda r: errors.append(r.url) if r.status >= 400 else None)
+    page.goto(url)
+    page.evaluate('navigator.serviceWorker?.ready.then(()=>true)')
+    assert page.locator('.tool-card').count() == 12
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    assert page.is_visible('#phone-camera') != mobile
+    page.fill('#tool-search', 'rotate')
+    assert page.locator('.tool-card:visible').count() == 1
+    page.fill('#tool-search', '')
+    # The crease is inside a complete sheet. It must not become a receipt edge.
+    result = page.evaluate("""async () => {
+      const sample = Scan.canvas(900,1180), ctx = Scan.pixels(sample);
+      ctx.fillStyle = '#a3855d';
+      ctx.fillRect(0,0,900,1180);
+      ctx.fillStyle = '#fdfcf7';
+      ctx.fillRect(95,80,710,1020);
+      for (let y=145;y<1080;y+=48) {
+        ctx.fillStyle = '#919191';
+        ctx.fillRect(124,y,651,2);
+        ctx.fillStyle = '#24367f';
+        ctx.font = '18px sans-serif';
+        ctx.fillText('Pen input',140,y-12);
+        ctx.fillText('Check this column',580,y-12);
+      }
+      const fold = ctx.createLinearGradient(365,0,433,0);
+      fold.addColorStop(0,'transparent');
+      fold.addColorStop(.55,'#16182b42');
+      fold.addColorStop(1,'transparent');
+      ctx.fillStyle = fold;
+      ctx.fillRect(365,80,68,1020);
+      const test = await newPage(sample,'test');
+      const result = await rendered(test);
+      return [test.cropping,test.filter,result.width,result.height];
+    }""")
+    assert not result[0] and result[1] == 'clean' and result[2] > 650 and result[3] > 960, result
+    page.click('#demo')
+    page.wait_for_function("state.selected?.preview?.image && !state.busy")
+    page.click('#compare')
+    assert page.evaluate('state.compare')
+    page.click('#compare')
+    page.click('#recrop')
+    page.locator('.handle.mid').first.press('ArrowDown')
+    assert page.evaluate('state.selected.pinned[0]')
+    page.click('#undo-crop')
+    page.click('#download')
+    assert page.is_visible('#apply') and not page.is_visible('#pdf-result')
+    page.click('#apply')
+    for mode in ('bw', 'gray', 'receipt', 'color', 'clean'):
+        page.click(f'[data-filter={mode}]')
+    page.wait_for_function('state.selected.preview?.image')
+    assert page.evaluate('Processing.supported')
+    page.click('#mode-edit')
+    page.click('[data-pe-tool=field]')
+    page.locator('#view').click()
+    page.fill('#pe-value', 'Nadia')
+    page.select_option('#paper-size', 'a5')
+    page.click('#download')
+    form = download(page, '#save-pdf', output / 'form.pdf')
+    reader = PdfReader(form)
+    assert any(field.get('/V') == 'Nadia' for field in reader.get_fields().values())
+    assert any(a.get_object().get('/V') == 'Nadia' for a in reader.pages[0]['/Annots'])
+    assert abs(float(reader.pages[0].mediabox.width) - 419.53) < 0.1
+    page.select_option('#pdf-result .pt-continue', 'images')
+    page.wait_for_selector('.pt-dialog [data-el=submit]:enabled')
+    page.click('.pt-dialog [data-el=submit]')
+    jpg = download(page, '.pt-dialog [data-el=download]', output / 'image.jpg')
+    assert jpg.read_bytes().startswith(bytes.fromhex('ffd8'))
+    page.click('.pt-dialog [data-el=close]')
+    page.click('#share')
+    project = download(page, '[data-action=save]', output / 'scan.paperlift')
+    page.click('[data-action=close]')
+    page.click('#close-document')
+    page.click('#discard button[value=close]')
+    with page.expect_file_chooser() as picker:
+        page.click('#open-project')
+    picker.value.set_files(project)
+    page.wait_for_function("state.selected?.annotations?.[0]?.text === 'Nadia'")
+    page.click('#close-document')
+    page.click('#discard button[value=close]')
+    # A vector form used for testing pen-and-paper scans.
+    source = ROOT / 'assets' / 'pen-test.pdf'
+    page.click('[data-tool=merge]')
+    page.set_input_files('[data-el=picker]', [source, source])
+    page.click('.pt-dialog [data-el=submit]')
+    merged = download(page, '.pt-dialog [data-el=download]', output / 'merged.pdf')
+    reader = PdfReader(merged)
+    assert len(reader.pages) == 2
+    assert 'Nama' in reader.pages[1].extract_text()
+    page.select_option('.pt-dialog .pt-continue', 'images')
+    page.click('.pt-dialog [data-el=submit]')
+    archive = download(page, '.pt-dialog [data-el=download]', output / 'images.zip')
+    with zipfile.ZipFile(archive) as z:
+        assert z.testzip() is None and len(z.namelist()) == 2
+    page.click('.pt-dialog [data-el=close]')
+    with page.expect_file_chooser() as picker:
+        page.click('[data-tool=crop]')
+    picker.value.set_files(source)
+    page.wait_for_selector('#apply')
+    page.click('#cancel-crop')
+    assert page.evaluate('state.selected.filter') == 'color'
+    page.click('#close-document')
+    page.click('#discard button[value=close]')
+    assert not errors, errors
+    if engine.name == 'chromium':
+        page.click('#demo')
+        page.wait_for_function('state.selected?.preview?.image')
+        page.check('#searchable')
+        page.click('#download')
+        page.wait_for_selector('#save-pdf', timeout=45000)
+        ocr = download(page, '#save-pdf', output / 'searchable.pdf')
+        assert 'Delivery' in PdfReader(ocr).pages[0].extract_text()
+        context.set_offline(True)
+        page.reload()
+        page.click('#demo')
+        page.wait_for_function('state.selected?.preview?.image')
+        assert page.evaluate('Processing.supported')
+    assert not errors, errors
+    print(engine.name, 'passed', flush=True)
+    browser.close()
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(
+            ('127.0.0.1', 0), partial(Server, directory=str(ROOT))) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with sync_playwright() as automation:
+            for engine in (automation.chromium, automation.webkit):
+                check_engine(engine, f'http://127.0.0.1:{server.server_port}/', Path(tmp))
+        server.shutdown()

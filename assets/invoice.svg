@@ -1,0 +1,42 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" width="500" height="340" viewBox="0 0 500 340" fill="none">
+<defs>
+ <linearGradient id="cover" x1="0" y1="0" x2=".92" y2=".85"><stop stop-color="#9189ff"/><stop offset="1" stop-color="#5545db"/></linearGradient>
+ <linearGradient id="paper" x2=".24" y2="1"><stop stop-color="white"/><stop offset=".56" stop-color="#fcfdff"/><stop offset="1" stop-color="#eaefff"/></linearGradient>
+ <linearGradient id="ray" x2="0" y2="1"><stop stop-color="#747cff" stop-opacity="0"/><stop offset=".99" stop-color="#7265ff" stop-opacity=".38"/></linearGradient>
+ <linearGradient id="line" x1="0" x2="1"><stop stop-color="#5d43ff"/><stop offset=".5" stop-color="#888aff"/><stop offset="1" stop-color="#5d43ff"/></linearGradient>
+ <linearGradient id="tick" x2=".85" y2="1"><stop stop-color="#49dfb9"/><stop offset="1" stop-color="#13af92"/></linearGradient>
+ <filter id="shadow" x="-.45" y="-.4" width="2" height="2"><feDropShadow dx="1" dy="12" stdDeviation="13" flood-color="#3c38ad" flood-opacity=".19"/><feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#555391" flood-opacity=".11"/></filter>
+ <filter id="glow" x="-.1" y="-9" width="1.2" height="19"><feGaussianBlur stdDeviation="4"/></filter>
+ <path id="star" d="M0-16Q2-2 15 0Q2 2 0 16Q-2 2-15 0Q-2-2 0-16Z"/>
+</defs>
+<g filter="url(#shadow)">
+ <rect x="161" y="58" width="182" height="232" rx="12" fill="url(#cover)" transform="rotate(12 252 174)"/>
+ <rect x="154" y="57" width="182" height="232" rx="11" fill="#c7c6ff" stroke="white" stroke-opacity=".6" transform="rotate(5 245 173)"/>
+</g>
+<g transform="rotate(-8 245 169)">
+ <g filter="url(#shadow)">
+ <path d="M148 62q0-11 11-11H302L340 89V280q0 11-11 11H159q-11 0-11-11Z" fill="url(#paper)" stroke="white" stroke-width="1.8"/>
+ <path d="M302 51L340 89H312Q302 89 302 79Z" fill="#d9deff"/>
+ </g>
+ <g stroke="#7164fb" stroke-width="5.5" stroke-linecap="round"><path d="M171 87l5-10m3 10 7-14m1 14 5-10"/></g>
+ <text x="169" y="119" font-family="Arial,sans-serif" font-size="21" font-weight="bold" letter-spacing="-.6" fill="#333267">Invoice</text>
+ <path d="M171 132h48m64-19h36m-44 10h44" stroke="#b3bcdf" stroke-width="4.2" stroke-linecap="round"/>
+ <rect x="169" y="147" width="151" height="15" rx="3" fill="#dedfff"/>
+ <path d="M176 155h28m60 0h10m20 0h17" stroke="#766af5" stroke-width="3.2" stroke-linecap="round"/>
+ <g stroke="#acb6d4" stroke-width="4" stroke-linecap="round">
+ <path d="M174 175h46m44 0h8m26 0h16M174 191h57m33 0h8m26 0h16M174 207h36m54 0h8m26 0h16"/>
+ </g>
+ <path d="M170 220h150" stroke="#cbd1ef" stroke-width="1.6"/>
+ <path d="M285 233h29" stroke="#6d60e6" stroke-width="6" stroke-linecap="round"/>
+ <path d="M166 264q22-6 29-25c1-6-20 23-13 28 5 3 25-20 22-14-4 8-7 12-4 12s9-9 10-7-2 6 3 5 2-5 7-3 14-3 17-4M177 270l57-5" stroke="#5352aa" stroke-width="1.65" stroke-linecap="round"/>
+</g>
+<g stroke="#6655f6" stroke-width="5.5" stroke-linecap="round">
+ <path d="M104 86V58q0-12 12-12h28M361 46h28q12 0 12 12v28M104 249v28q0 12 12 12h28M401 249v28q0 12-12 12h-28"/>
+</g>
+<path d="M96 115h314v73H96Z" fill="url(#ray)"/>
+<rect x="89" y="185" width="328" height="5" rx="2.5" fill="#8875ff" filter="url(#glow)"/>
+<rect x="89" y="185" width="328" height="5" rx="2.5" fill="url(#line)"/>
+<path d="M111 186.5h286" stroke="white" stroke-opacity=".79"/>
+<g filter="url(#shadow)"><circle cx="366" cy="261" r="32" fill="white"/><circle cx="366" cy="261" r="26" fill="url(#tick)"/><path d="m354 261 8 8 16-17" stroke="white" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/></g>
+<use href="#star" fill="#9388fa" transform="translate(63 119) scale(1.02)"/><use href="#star" fill="#7364f0" transform="translate(440 97) scale(.94)"/><use href="#star" fill="#afa4ff" transform="translate(459 73) scale(.54)"/>
+</svg>
